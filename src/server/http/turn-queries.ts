@@ -4,6 +4,7 @@ import { activeToolCallFor } from "../../turn/index.ts";
 import { sendErrorWithRequestId, sendJson } from "./reply.ts";
 import type {
   HttpDeps,
+  JobsBoundary,
   MsgCtx,
   OrchestratorBoundary,
   SessionRecord,
@@ -141,16 +142,38 @@ export async function replyTurnAbort(
     // as the turn settles, and the response reports what *was* killed.
     const inFlight = activeToolCallFor(id) ?? null;
     const aborted = await orchestrator!.abortTurn(id, (sid) => (kill ? kill(sid) : false));
-    const after = await lookupSession(id);
+    // Esc is a PRIORITY cascade — it applies to the highest open item
+    // first, then falls through: drawer (client-side) → active turn →
+    // background jobs. The user said stop: a terminated job must DIE, not
+    // wait out its run and later deliver "Terminated" instead of its
+    // result. Both branches apply the SAME operator abort — busy (a turn
+    // unwinds AND the detached jobs are killed) and idle (just the jobs) —
+    // so the kill runs unconditionally in this branch.
+    const backgroundJobs = deps.jobs?.abortSessionJobs?.(id) ?? 0;
+    if (aborted) {
+      ctx.reply(200, {
+        ok: true,
+        status: "aborted",
+        aborted: {
+          requested: true,
+          sessionId: id,
+          activeToolCall: inFlight,
+          ...(backgroundJobs > 0 ? { backgroundJobs } : {}),
+        },
+        session: (await lookupSession(id)) ?? session,
+      });
+      return;
+    }
     ctx.reply(200, {
       ok: true,
-      status: aborted ? "aborted" : "idle",
+      status: "idle",
       aborted: {
-        requested: aborted,
+        requested: false,
         sessionId: id,
-        activeToolCall: inFlight,
+        activeToolCall: null,
+        ...(backgroundJobs > 0 ? { backgroundJobs } : {}),
       },
-      session: after ?? session,
+      session: (await lookupSession(id)) ?? session,
     });
     return;
   }
