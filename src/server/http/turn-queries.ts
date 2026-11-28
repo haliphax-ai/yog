@@ -143,10 +143,13 @@ export async function replyTurnAbort(
     const inFlight = activeToolCallFor(id) ?? null;
     const aborted = await orchestrator!.abortTurn(id, (sid) => (kill ? kill(sid) : false));
     // Esc is a PRIORITY cascade — it applies to the highest open item
-    // only: drawer (client-side) → active turn → background jobs. A
-    // foreground abort cancels THE TURN and nothing else: detached jobs
-    // keep running (their settle rides the normal wake ladder — killing
-    // them here would be the cascade mis-applying downward).
+    // first, then falls through: drawer (client-side) → active turn →
+    // background jobs. The user said stop: a terminated job must DIE, not
+    // wait out its run and later deliver "Terminated" instead of its
+    // result. Both branches apply the SAME operator abort — busy (a turn
+    // unwinds AND the detached jobs are killed) and idle (just the jobs) —
+    // so the kill runs unconditionally in this branch.
+    const backgroundJobs = deps.jobs?.abortSessionJobs?.(id) ?? 0;
     if (aborted) {
       ctx.reply(200, {
         ok: true,
@@ -155,15 +158,12 @@ export async function replyTurnAbort(
           requested: true,
           sessionId: id,
           activeToolCall: inFlight,
+          ...(backgroundJobs > 0 ? { backgroundJobs } : {}),
         },
         session: (await lookupSession(id)) ?? session,
       });
       return;
     }
-    // Idle abort (no active turn): the cascade falls through to the
-    // background jobs — kill them, halt the wake machinery, queue the
-    // termination notice. No wake turn.
-    const backgroundJobs = deps.jobs?.abortSessionJobs?.(id) ?? 0;
     ctx.reply(200, {
       ok: true,
       status: "idle",
@@ -174,20 +174,6 @@ export async function replyTurnAbort(
         ...(backgroundJobs > 0 ? { backgroundJobs } : {}),
       },
       session: (await lookupSession(id)) ?? session,
-    });
-    return;
-    // The idle-abort branch shares the same cascade (already applied
-    // above): the reply only re-states the count.
-    ctx.reply(200, {
-      ok: true,
-      status: "idle",
-      aborted: {
-        requested: false,
-        sessionId: id,
-        activeToolCall: null,
-        ...(backgroundJobs > 0 ? { backgroundJobs } : {}),
-      },
-      session,
     });
     return;
   }
