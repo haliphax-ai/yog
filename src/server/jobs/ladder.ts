@@ -16,6 +16,27 @@ export function rungDelayMs(ladder: readonly number[], rung: number): number {
   return ladder[Math.min(rung, ladder.length - 1)]!;
 }
 
+/**
+ * Snap a wall-clock delay onto the ladder (yog#102): the largest rung
+ * delay <= `ms` (floor), clamped into `[first, ceiling]`. The manual
+ * detach's `--wake <duration>` seeds the session rung at the snapped
+ * index, so the FIRST fire lands at the requested delay and the ladder
+ * then advances toward the ceiling from there — a `--wake 2m` job pings
+ * at ~2m, ~4m, … until it settles.
+ */
+export function snapRung(ladder: readonly number[], ms: number): number {
+  if (ladder.length === 0) return 0;
+  const sorted = [...ladder].sort((a, b) => a - b);
+  const first = sorted[0]!;
+  const ceiling = sorted[sorted.length - 1]!;
+  const clamped = Math.min(Math.max(ms, first), ceiling);
+  let rung = 0;
+  for (let i = 0; i < ladder.length; i++) {
+    if (rungDelayMs(ladder, i) <= clamped) rung = i;
+  }
+  return rung;
+}
+
 /** The next rung after a wake with nothing finished (ceiling-clamped). */
 export function advanceRung(ladder: readonly number[], rung: number): number {
   return Math.min(rung + 1, ladder.length - 1);

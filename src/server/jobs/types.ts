@@ -169,3 +169,22 @@ export interface WorkerPoolLike {
   /** Out-of-band pid query (`bash.pid`), when the pool exposes it. */
   runPid?(key: string): Promise<{ pid: number | null; pgid: number | null }>;
 }
+
+/** One `yog bg` detach request from the agent-CLI (yog#102). */
+export interface DetachRequest {
+  /** The calling session (read from the child's `YOG_SESSION_ID`). */
+  readonly sessionId: string;
+  /**
+   * The caller's wrapper-child pgid, stamped at spawn: the daemon compares
+   * it against the live run under the session key to reject a stale caller
+   * (a detached tail, a newer call, or a `setsid` impostor).
+   */
+  readonly callerPgid?: number;
+  /**
+   * Seed the wake ladder at the rung snapping this delay (floor, clamped
+   * into `[first, ceiling]`): the first fire lands at the requested delay
+   * and the ladder advances toward the ceiling from there. Omitted: the
+   * default ladder cadence from rung 0.
+   */
+  readonly wakeMs?: number;
+}

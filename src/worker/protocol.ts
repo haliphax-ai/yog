@@ -47,6 +47,12 @@ export interface BashRunRequest {
    * outlive its unload. Omitted only by direct worker callers (tests).
    */
   readonly cliBin?: string;
+  /**
+   * The owning session id, stamped into the child env as `YOG_SESSION_ID`
+   * (a fixed plumbing var — the agent-CLI's `yog bg` reads it to name the
+   * session the call belongs to). Omitted by direct worker callers.
+   */
+  readonly sessionId?: string;
 }
 
 /** Ask the worker for its current bash child's process ids (out-of-band). */

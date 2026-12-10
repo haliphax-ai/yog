@@ -166,6 +166,7 @@ export class WorkerClient {
     restore?: Partial<ShellSnapshot>,
     extraPath?: readonly string[],
     cliBin?: string,
+    sessionId?: string,
   ): Promise<WorkerResponse> {
     if (this.#closed) {
       return Promise.reject(new Error("worker closed"));
@@ -178,6 +179,7 @@ export class WorkerClient {
       ...(restore ? { restore } : {}),
       ...(extraPath && extraPath.length > 0 ? { extraPath: [...extraPath] } : {}),
       ...(cliBin !== undefined ? { cliBin } : {}),
+      ...(sessionId !== undefined ? { sessionId } : {}),
     };
     this.#inFlightIds.add(id);
     return new Promise((resolve, reject) => {

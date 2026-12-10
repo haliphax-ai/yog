@@ -38,6 +38,7 @@ import {
   wireBashTool,
   createPreludeSink,
   registerJobsCliCommand,
+  registerBgCliCommand,
 } from "./daemon/index.ts";
 import {
   jobsBoundary,
@@ -179,6 +180,7 @@ async function composeDaemon(
   });
   jobs.wire();
   registerJobsCliCommand(jobs);
+  registerBgCliCommand(jobs);
 
   const compaction = buildCompaction(config, runtime, modelId);
   const shake = buildShake(runtime);

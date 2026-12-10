@@ -1292,3 +1292,185 @@ describe("yog jobs agent-CLI command", () => {
     expect(await cmd.execute([])).toBe("(none)\n");
   });
 });
+
+describe("yog bg — manual detach (yog#102)", () => {
+  /** Arm the manager's in-flight record the way the registry's onArm does. */
+  async function armInFlight(call: {
+    sessionId?: string;
+    tool: string;
+    argsJson: string | null;
+    startedAt?: number;
+    result: Promise<ToolResult>;
+  }): Promise<void> {
+    const { toolDetachPolicy } = await import("../../src/toolkit/index.ts");
+    toolDetachPolicy()!.onArm?.({ startedAt: 0, ...call });
+  }
+
+  it("detaches the caller's live run on demand and echoes the job id", async () => {
+    const { manager, clock, pool } = build();
+    manager.wire();
+    const ret = deferred();
+    const startedAt = clock.now;
+    await armInFlight({
+      sessionId: "s1",
+      tool: "bash",
+      argsJson: '{"command":"sleep 300"}',
+      startedAt,
+      result: ret.promise,
+    });
+    const verdict = (await manager.detachNow({ sessionId: "s1" })) as {
+      kind: string;
+      jobId?: string;
+    };
+    expect(verdict.kind).toBe("detach");
+    const job = manager.job(verdict.jobId!);
+    expect(job).toBeDefined();
+    expect(job!.startedAt).toBe(startedAt);
+    expect(pool.rekeys).toEqual([["s1", `bg:${verdict.jobId}`]]);
+  });
+
+  it("refuses (not terminates) when capacity is full — the caller's call survives", async () => {
+    const { manager } = build({ opts: { maxJobsPerSession: 1 } });
+    manager.wire();
+    const ret = deferred();
+    await armInFlight({ sessionId: "s1", tool: "bash", argsJson: null, result: ret.promise });
+    const first = (await manager.detachNow({ sessionId: "s1" })) as { kind: string };
+    expect(first.kind).toBe("detach");
+    const second = (await manager.detachNow({ sessionId: "s1" })) as {
+      kind: string;
+      reason?: string;
+    };
+    expect(second.kind).toBe("refuse");
+    expect(second.reason).toContain("slot");
+    // No job row for the refusal.
+    expect(manager.allJobs()).toHaveLength(1);
+  });
+
+  it("rejects a stale caller by pgid (detached tail / newer call / setsid impostor)", async () => {
+    const { manager, pool } = build();
+    manager.wire();
+    // The daemon-side truth: a DIFFERENT run lives under the session key.
+    (pool.pool as { runPid: () => Promise<{ pid: number | null; pgid: number | null }> }).runPid =
+      () => Promise.resolve({ pid: 900, pgid: 900 });
+    const verdict = (await manager.detachNow({ sessionId: "s1", callerPgid: 4242 })) as {
+      kind: string;
+      reason?: string;
+    };
+    expect(verdict.kind).toBe("refuse");
+    expect(verdict.reason).toContain("stale caller");
+    expect(manager.allJobs()).toHaveLength(0);
+    // Matching pgid passes the guard.
+    const live = deferred();
+    await armInFlight({ sessionId: "s1", tool: "bash", argsJson: null, result: live.promise });
+    const ok = (await manager.detachNow({ sessionId: "s1", callerPgid: 900 })) as { kind: string };
+    expect(ok.kind).toBe("detach");
+  });
+
+  it("--wake seeds the ladder at the snapped rung; the first fire lands at the seeded delay", async () => {
+    const { manager, clock, orch } = build({ opts: { wakeLadderMs: [10, 20, 30] } });
+    manager.wire();
+    const ret = deferred();
+    await armInFlight({ sessionId: "s1", tool: "bash", argsJson: null, result: ret.promise });
+    const verdict = (await manager.detachNow(
+      // --wake 20ms snaps exactly to rung 1 (floor semantics on the ladder).
+      { sessionId: "s1", wakeMs: 20 },
+    )) as { kind: string; jobId?: string };
+    expect(verdict.kind).toBe("detach");
+    // One timer pending: the ladder at the SEEDED rung (20ms), not rung 0.
+    // The wake turn is async (runTurn resolves through a promise chain), so
+    // the fire's effect lands on the next microtask tick.
+    clock.advance(clock.now + 19);
+    expect(orch.wakes).toHaveLength(0);
+    clock.advance(clock.now + 1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(orch.wakes).toHaveLength(1);
+    expect(orch.wakes[0]!.prompt).toContain(verdict.jobId!);
+    expect(orch.wakes[0]!.revive).toBe(true);
+    // The NEXT fire advances from the seeded rung (20 → 30, the ceiling).
+    const after = clock.now;
+    clock.advance(after + 30);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(orch.wakes).toHaveLength(2);
+  });
+
+  it("a later threshold fire over a manually detached call re-answers the SAME jobId", async () => {
+    const { manager } = build();
+    manager.wire();
+    const ret = deferred();
+    await armInFlight({ sessionId: "s1", tool: "bash", argsJson: null, result: ret.promise });
+    const manual = (await manager.detachNow({ sessionId: "s1" })) as {
+      kind: string;
+      jobId: string;
+    };
+    // The registry's threshold timer is not cancelable from the manager:
+    // when it fires anyway, the verdict must be idempotent.
+    const threshold = (await consultThreshold(manager, {
+      sessionId: "s1",
+      tool: "bash",
+      argsJson: null,
+      result: ret.promise,
+    })) as { kind: string; jobId?: string };
+    expect(threshold.kind).toBe("detach");
+    expect(threshold.jobId).toBe(manual.jobId);
+    // And exactly one job row exists.
+    expect(manager.allJobs()).toHaveLength(1);
+  });
+
+  it("snapRung: floor onto the ladder, clamped into [first, ceiling]", async () => {
+    const { snapRung } = await import("../../src/server/jobs/index.ts");
+    const ladder = [10, 20, 30];
+    expect(snapRung(ladder, 10)).toBe(0);
+    expect(snapRung(ladder, 15)).toBe(0); // floor
+    expect(snapRung(ladder, 20)).toBe(1);
+    expect(snapRung(ladder, 25)).toBe(1); // floor
+    expect(snapRung(ladder, 30)).toBe(2);
+    expect(snapRung(ladder, 5)).toBe(0); // below first → first
+    expect(snapRung(ladder, 100_000)).toBe(2); // above ceiling → ceiling
+    expect(snapRung(ladder, 0)).toBe(0);
+  });
+});
+
+describe("yog bg agent-CLI command (yog#102)", () => {
+  it("error matrix: no session context, invalid --wake, unknown option", async () => {
+    const { bgCliCommand } = await import("../../src/server/daemon/bg-cli.ts");
+    const cmd = bgCliCommand({ detachNow: async () => ({ kind: "detach", jobId: "bg_x" }) });
+    expect(await cmd.execute([], undefined)).toContain("no session context");
+    expect(await cmd.execute(["--wake"], { sessionId: "s1", pgid: 1 })).toContain(
+      "--wake requires",
+    );
+    expect(await cmd.execute(["--wake", "soon"], { sessionId: "s1", pgid: 1 })).toContain(
+      "invalid --wake",
+    );
+    expect(await cmd.execute(["--bogus"], { sessionId: "s1", pgid: 1 })).toContain(
+      "unknown option",
+    );
+  });
+
+  it("forwards session/pgid/--wake to the manager and echoes the job id", async () => {
+    const { bgCliCommand } = await import("../../src/server/daemon/bg-cli.ts");
+    const seen: Array<Record<string, unknown>> = [];
+    const cmd = bgCliCommand({
+      detachNow: async (req) => {
+        seen.push(req as unknown as Record<string, unknown>);
+        return { kind: "detach", jobId: "bg_ok" } as const;
+      },
+    });
+    const out = await cmd.execute(["--wake", "2m"], { sessionId: "s1", pgid: 777 });
+    expect(out).toBe("bg_ok\n");
+    expect(seen).toEqual([{ sessionId: "s1", callerPgid: 777, wakeMs: 120_000 }]);
+    // Inline form parses too.
+    await cmd.execute(["--wake=30s"], { sessionId: "s1" });
+    expect(seen[1]).toEqual({ sessionId: "s1", wakeMs: 30_000 });
+  });
+
+  it("renders capacity refusals as error lines (the call survives)", async () => {
+    const { bgCliCommand } = await import("../../src/server/daemon/bg-cli.ts");
+    const cmd = bgCliCommand({
+      detachNow: async () => ({ kind: "refuse", reason: "no free background-job slot" }),
+    });
+    const out = await cmd.execute([], { sessionId: "s1", pgid: 1 });
+    expect(out).toContain("error: no free background-job slot");
+  });
+});

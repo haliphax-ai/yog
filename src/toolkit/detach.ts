@@ -38,7 +38,12 @@ export interface DetachCall {
 /** What the policy decides when the threshold fires. */
 export type DetachVerdict =
   | { kind: "detach"; jobId: string }
-  | { kind: "terminate"; reason: string; kill?: () => void | Promise<void> };
+  | { kind: "terminate"; reason: string; kill?: () => void | Promise<void> }
+  /**
+   * Manual detach refused (yog#102): the call keeps running in the
+   * foreground — no job row, no kill; the engine awaits its true result.
+   */
+  | { kind: "refuse"; reason: string };
 
 /** Threshold-time policy: the armed policy consults every tool execution. */
 export interface ToolDetachPolicy {
@@ -50,6 +55,14 @@ export interface ToolDetachPolicy {
    * broken policy degrades instead of wedging calls.
    */
   onThreshold(call: DetachCall): Promise<DetachVerdict>;
+  /**
+   * Optional arm notice (yog#102): fired the moment the threshold race
+   * arms (execute start, policy armed) — BEFORE the threshold. The
+   * background-jobs manager records the in-flight call here so a manual
+   * `yog bg` can detach it ahead of the timer. Fire-and-forget: a throw
+   * is the caller's bug and must never fail the tool call.
+   */
+  onArm?(call: DetachCall): void;
 }
 
 let detachPolicy: ToolDetachPolicy | undefined;

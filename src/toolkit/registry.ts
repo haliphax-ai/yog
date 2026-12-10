@@ -168,6 +168,12 @@ async function raceAgainstDetach(
     // turn's perspective the call is over; the job carries on.
     return { backgroundJobId: verdict.jobId };
   }
+  if (verdict.kind === "refuse") {
+    // Manual detach refused (yog#102): the call keeps running in the
+    // foreground — no job row, no kill — and the engine awaits its true
+    // result exactly as if no threshold had fired.
+    return await settledP;
+  }
   try {
     await verdict.kill?.();
   } catch {
@@ -348,6 +354,13 @@ async function executeDetachable(
 ): Promise<ToolResult> {
   const policy = toolDetachPolicy();
   if (policy !== undefined) {
+    // Arm notice (yog#102): the manager records the in-flight call so a
+    // manual `yog bg` can detach it before the threshold timer fires.
+    try {
+      policy.onArm?.(detach);
+    } catch {
+      // best effort: the arm notice must never fail the tool call
+    }
     // Detach seam (yog#90): race the threshold against settlement. The
     // abort race still arms underneath when abort plumbing exists, so a
     // call inside the threshold window unwinds exactly as before; once

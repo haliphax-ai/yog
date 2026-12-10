@@ -130,7 +130,7 @@ export function resolveStateDir(stateDir: string | undefined, agentHome: string)
  * persisted shell-state snapshot therefore only ever reflects what the agent
  * itself set.
  */
-export function buildToolEnv(stateDir?: string): Record<string, string> {
+export function buildToolEnv(stateDir?: string, sessionId?: string): Record<string, string> {
   const out: Record<string, string> = {
     HOME: process.env["HOME"] ?? "/root",
     PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -142,5 +142,13 @@ export function buildToolEnv(stateDir?: string): Record<string, string> {
     if (value) out[key] = value;
   }
   out["HARNESS_STATE_DIR"] = resolveStateDir(stateDir, process.env["HOME"] ?? "/root");
+  // The session id as a fixed plumbing var: the agent-CLI (`yog bg`) reads
+  // it to name the session its call belongs to. Not captured by the
+  // wrapper's `export -p` persistence (the spawn env is minimal by
+  // contract) — every run re-stamps it, so it always names the LIVE
+  // session, never a stale export from shell state.
+  if (sessionId !== undefined && sessionId !== "") {
+    out["YOG_SESSION_ID"] = sessionId;
+  }
   return out;
 }

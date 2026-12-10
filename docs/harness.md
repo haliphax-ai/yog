@@ -201,6 +201,43 @@ rows):
 - **`session.detach {purge: true}`** — kills the session's jobs first (no
   zombie wakes against a purged session).
 
+### `yog bg` — agent-intentional detach (yog#102)
+
+The threshold race is automatic; `yog bg` fires it on demand. Mid-call,
+the agent decides the invocation is long-running work and detaches it
+NOW instead of waiting out `bgDetachMs`:
+
+```
+yog bg              # detach this call; the default ladder cadence follows
+yog bg --wake 2m    # detach; the first wake fires at ~2m, then the ladder
+                    # advances toward the ceiling (~4m, …) until it settles
+```
+
+The command carries no work of its own: it names the caller's LIVE tool
+run. The shim forwards the calling session (`YOG_SESSION_ID`, stamped into
+every wrapper child's env as fixed plumbing — never persisted into shell
+state) and its own pgid (it runs inside the wrapper's process group); the
+daemon binds the request to the exact in-flight call it recorded when the
+registry armed the threshold race. Success echoes the job id
+(`bg_<id>` — the `yog jobs <id>` handle).
+
+Every failure is a REFUSAL, never a kill — the caller's shell call is the
+work in question and must survive:
+
+- **no session context** — `yog bg` ran outside a wrapper child;
+- **no live foreground run** — unknown session, already-settled call, or
+  a detached tail (a detached job runs under `bg:<jobId>`, not the
+  session key);
+- **stale caller** (pgid mismatch against the pool's live run) — a newer
+  call replaced the run under the key, or the "caller" is not the wrapper
+  child (e.g. a `setsid` impostor);
+- **capacity full** — refuse, not terminate: the call keeps running in
+  the foreground and may race the threshold normally.
+
+A later threshold fire over a manually detached call is idempotent: the
+policy re-answers the SAME jobId, so the transcript never gains a phantom
+second row and the agent sees exactly one `bg_<id>`.
+
 Agents inspect and manage their jobs through `yog jobs` (the agent-CLI
 command) and the `jobs.get` message type. `yog jobs` has no session
 context, so it lists every job on the daemon — one row per job (`id`,

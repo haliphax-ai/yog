@@ -18,6 +18,7 @@ export { makeExecuteTurn, type TurnRuntime, type UsageBySession } from "./turn-r
 export { openaiClient, isOpenRouterHostname } from "./openai.ts";
 export { registerSkillsCliCommand, skillsCliCommand } from "./skills-cli.ts";
 export { registerJobsCliCommand, jobsCliCommand } from "./jobs-cli.ts";
+export { registerBgCliCommand, bgCliCommand } from "./bg-cli.ts";
 export {
   createPreludeSink,
   deliverPrelude,

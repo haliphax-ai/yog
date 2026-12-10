@@ -42,6 +42,12 @@ export interface WorkerPoolRunOptions {
    * behavior. The background-jobs manager passes `bg:<jobId>` at detach.
    */
   readonly runKey?: string;
+  /**
+   * The owning session id, stamped into the child env as `YOG_SESSION_ID`
+   * (the agent-CLI's `yog bg` reads it). Usually === sessionId; distinct
+   * from the run key because a detached job's key is `bg:<jobId>`.
+   */
+  readonly sessionId?: string;
 }
 
 /** Resolve the pool size from an explicit option; undefined = CPU default. */
@@ -104,6 +110,7 @@ export class WorkerPool {
         opts?.restore,
         opts?.extraPath,
         opts?.cliBin,
+        opts?.sessionId ?? (opts?.runKey === undefined ? sessionId : undefined),
       );
     } finally {
       this.#inFlight[idx] = (this.#inFlight[idx] ?? 1) - 1;

@@ -48,7 +48,7 @@ export function jobsCliCommand(
     name: "jobs",
     description: "List background jobs, or show one job's detail (list|[id])",
     usage: "jobs [jobId]",
-    async execute(args) {
+    async execute(args, _context) {
       const [id] = args;
       if (id === undefined || id === "list") {
         const rows = manager.allJobs().map((job) => listRow(job, now));
