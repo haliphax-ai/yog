@@ -17,7 +17,11 @@ adding a `type` and a handler, never a new HTTP route.
 
 There is also `POST /v1/agent-cli`, the command endpoint the `/bin/yog` shim
 in the FUSE mount calls; it is agent-facing plumbing, not part of the
-client contract.
+client contract. The shim forwards a caller context alongside
+`{ command, args }` — `{ sessionId, pgid }` from the wrapper child's
+`YOG_SESSION_ID` env and its own process group — which `yog bg` (the
+manual background detach) uses to bind the request to the caller's live
+tool run (see [harness](../harness.md)).
 
 Capabilities carry three orthogonal surfaces. `messageTypes` is the **wire
 surface** (what the messages channel dispatches), `features` the **behavior

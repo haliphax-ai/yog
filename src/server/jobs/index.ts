@@ -17,6 +17,7 @@ export {
   collectPending,
   queueCleared,
   rungDelayMs,
+  snapRung,
   sliceToWakeCap,
 } from "./ladder.ts";
 export {
@@ -39,6 +40,7 @@ export {
 } from "./adapters.ts";
 export type {
   BackgroundJob,
+  DetachRequest,
   JobState,
   JobTermReason,
   JobSessionState,

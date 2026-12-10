@@ -75,6 +75,7 @@ async function runBash(
   restore?: Partial<import("./protocol.ts").ShellSnapshot>,
   extraPath: readonly string[] = [],
   cliBin?: string,
+  sessionId?: string,
 ): Promise<WorkerResponse> {
   const agentHome = process.env["HOME"] ?? "/root";
   const stateDir = resolveStateDir(stateDirArg, agentHome);
@@ -89,7 +90,7 @@ async function runBash(
       // child like `sleep` is running — the group kill reaches the child).
       child = spawn("bash", ["-c", composeWrapper(cliBin, extraPath), "harness", script], {
         cwd: agentHome,
-        env: buildToolEnv(stateDir),
+        env: buildToolEnv(stateDir, sessionId),
         detached: true,
       });
     } catch (err) {
@@ -219,6 +220,7 @@ rl.on("line", (line) => {
         payload.restore,
         payload.extraPath ?? [],
         payload.cliBin,
+        payload.sessionId,
       );
     } else {
       resp = { ok: false, error: `unknown request type: ${JSON.stringify(payload)}` };

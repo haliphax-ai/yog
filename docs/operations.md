@@ -12,9 +12,13 @@ yog calibrate <sessionId> [--config <path>]                # fit a token profile
 
 Inside the daemon's FUSE mount, `/yog/bin/yog` is the agent-facing shim
 over `POST /v1/agent-cli`: `yog skills ...` (same surface as the offline
-command, scoped to the daemon's skills session) and `yog jobs [id]` —
+command, scoped to the daemon's skills session), `yog jobs [id]` —
 the daemon's background jobs (id, session, tool, state, runtime, pid);
-`yog jobs <id>` shows one job's detail and settled result.
+`yog jobs <id>` shows one job's detail and settled result — and
+`yog bg [--wake <duration>]`, the agent-intentional background detach
+(see [harness](../harness.md)). No new configuration knobs ship with
+`yog bg`: it reuses `bgDetachMs`, `bgWakeLadderMs`, and the existing job
+caps verbatim.
 
 (or via npm: `npm run start:serve`.)
 

@@ -1,3 +1,4 @@
+import type { CliCallContext } from "../cli.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AdapterState, SessionRecord } from "./types.ts";
 import { normalizeSession, readBody } from "./helpers.ts";
@@ -72,7 +73,19 @@ export async function handleAgentCli(req: IncomingMessage, res: ServerResponse):
     return;
   }
   try {
-    const output = await command.execute((args as string[]) ?? []);
+    const ctxRaw = body.context;
+    const context: CliCallContext | undefined =
+      ctxRaw !== null && typeof ctxRaw === "object" && !Array.isArray(ctxRaw)
+        ? {
+            ...(typeof (ctxRaw as Record<string, unknown>).sessionId === "string"
+              ? { sessionId: (ctxRaw as { sessionId: string }).sessionId }
+              : {}),
+            ...(typeof (ctxRaw as Record<string, unknown>).pgid === "number"
+              ? { pgid: (ctxRaw as { pgid: number }).pgid }
+              : {}),
+          }
+        : undefined;
+    const output = await command.execute((args as string[]) ?? [], context);
     res.statusCode = 200;
     res.setHeader("content-type", "text/plain");
     res.end(output);
