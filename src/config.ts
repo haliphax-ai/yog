@@ -140,10 +140,12 @@ export const YogConfigSchema = z
      */
     bgMaxJobsTotal: z.number().int().min(1).optional(),
     /**
-     * The graduated wake ladder (ms) for detached-job wake turns. Advance
-     * one rung when a wake fires with nothing finished; reset to rung 0
-     * only when the queue clears. Nonempty, ascending, unbounded length
-     * (the ceiling rung repeats).
+     * The graduated wake ladder (ms) for detached-job wake turns. Every
+     * fire carries content: over live work it wakes the model with a
+     * still-running notice, over settled jobs it delivers them. The rung
+     * advances when a fire lands with nothing settled (the ceiling rung
+     * repeats); it resets to 0 only when the queue clears. Nonempty,
+     * ascending, unbounded length.
      */
     bgWakeLadderMs: z
       .array(z.number().int().min(1))

@@ -53,7 +53,7 @@ import {
   schedulerView,
   type OrchestratorLike,
 } from "./adapters.ts";
-import { buildWakePrompt, settleNoticeResult, settleSeconds } from "./wake.ts";
+import { buildWakePrompt, liveWorkNotice } from "./wake.ts";
 import {
   advanceRung,
   collectPending,
@@ -542,26 +542,46 @@ export class JobManager {
   }
 
   /**
-   * A wake fired: advance the rung when nothing settled, then deliver.
-   * "Nothing settled" means no RUNNING job either: the ladder exists to
-   * re-invoke the model about live work, so a wake over a still-running
-   * job holds the rung (the job's own settle will deliver). Advancing
-   * here burned rungs on no-op wakes (the sleep-300 ladder test) and the
-   * ladder never fired before the job's own settle.
+   * A wake fired — every fire carries content (yog#101):
+   *
+   * - a fire over LIVE work (a running job, the session idle, nothing
+   *   settled) WAKES the model: a real `revive: true` turn carrying the
+   *   one-line running notice (id, tool, elapsed, the `yog jobs <id>`
+   *   pointer), so the model decides — kill the job, do side work, or
+   *   keep waiting. A busy session is already awake: no notice turn (the
+   *   settle/idle path covers delivery); a fire with settled pendings
+   *   delivers them instead (one wake per fire, never two);
+   * - nothing settled (no pendings): the rung ADVANCES over live work —
+   *   the graduation cb9afe0 froze. Fires carry content now, so the
+   *   sleep-300 bug (no-op fires burning rungs) is gone: 10s → … → the
+   *   ceiling rung, which repeats — live work re-wakes, it never ages
+   *   out (#85: the ladder tops out and keeps waking at the ceiling).
+   * - nothing settled AND nothing running: the queue cleared, no wake is
+   *   owed — the fire advances the rung and re-arms.
    */
   #onWake(sessionId: string): void {
+    const orch = this.#orch;
     const st = this.#session(sessionId);
-    const live = [...this.#jobs.values()].some(
+    const live = [...this.#jobs.values()].filter(
       (j) => j.sessionId === sessionId && j.state === "running" && !j.delivered,
     );
-    if (st.pending.length === 0 && !live) {
-      // Nothing settled AND nothing running since the last wake: advance
-      // toward the ceiling.
+    if (
+      live.length > 0 &&
+      st.pending.length === 0 &&
+      orch !== undefined &&
+      orch.isBusy?.(sessionId) !== true
+    ) {
+      // Live work: the fire IS the wake — one-line notice, revive turn.
+      void this.#runWakeTurn(sessionId, orch, liveWorkNotice(live, this.#sched.now()));
+    }
+    if (st.pending.length === 0) {
+      // Nothing settled since the last wake: advance toward the ceiling
+      // (over live work too — the fire just woke the model about it).
       st.rung = advanceRung(this.#opts.wakeLadderMs, st.rung);
     }
     void this.#maybeDeliver(sessionId);
-    // Keep waking at the (possibly held) rung while jobs are live — a hung
-    // job occupies its slot and the ladder tops out at the ceiling.
+    // Keep waking at the (advanced) rung while jobs are live — a hung job
+    // occupies its slot and the ladder tops out at the ceiling.
     this.#armLadder(sessionId);
   }
 }

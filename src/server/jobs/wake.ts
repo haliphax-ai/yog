@@ -4,6 +4,9 @@
  * `fairTruncate` against the tool-output budget, so a huge detached build
  * log cannot nuke the context at delivery time (the retained result was
  * already capped at detach; this is the prompt-side guard).
+ *
+ * Also here: the one-line running notice a ladder fire sends over live
+ * work (yog#101) — the fire WAKES the model instead of dead-ending.
  */
 import { fairTruncate } from "../../toolkit/index.ts";
 import type { BackgroundJob } from "./types.ts";
@@ -53,6 +56,21 @@ export function jobBlock(job: BackgroundJob, budget: number): string {
   }
   if (typeof job.result?.error === "string") lines.push(`error: ${job.result.error}`);
   return lines.join("\n");
+}
+
+/** One `still running` line for a live job (the fire-notice block). */
+function runningLine(job: BackgroundJob, now: number): string {
+  return `${job.id} — ${job.tool}, ${settleSeconds(job.startedAt, now)}s`;
+}
+
+/**
+ * The one-line notice a ladder fire over live work sends (yog#101): the
+ * fire's content IS the wake — the model decides (kill the job, do side
+ * work, or keep waiting), pointed at `yog jobs <id>` for a job's detail.
+ */
+export function liveWorkNotice(jobs: readonly BackgroundJob[], now: number): string {
+  const lines = jobs.map((job) => runningLine(job, now));
+  return `[background jobs] still running: ${lines.join("; ")}. Run \`yog jobs <id>\` for a job's detail — decide: kill it, do side work, or keep waiting.`;
 }
 
 /**

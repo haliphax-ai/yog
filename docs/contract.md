@@ -239,6 +239,14 @@ becomes possible share one prompt (one block per job). A dormant session's
 wake implicitly revives it, like any turn. Jobs are in-memory only: a
 daemon restart drops them (no phantom wakes), and a wake turn interrupted
 by the restart settles as `interrupted` like any running turn.
+The wake ladder itself is not just a delivery backstop: a ladder fire over
+**live work** (a running job, the session idle, nothing settled) starts a
+_wake turn_ of its own — its prompt is a one-line `[background jobs] still
+running: …` notice (job id, tool, elapsed, the `yog jobs <id>` pointer),
+styled like any wake row (`wake: true`). The fire's rung advances toward
+the ladder ceiling and repeats there, so a hung job keeps re-waking the
+model at the ceiling cadence instead of staying silent until the
+`bgJobMaxMs` cap.
 
 The `harness_notice` synthetic pair (an idle abort's termination notice and
 future harness notices ride it) is contract, not internal: the assistant

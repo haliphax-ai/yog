@@ -424,10 +424,11 @@ describe("JobManager (fake clock)", () => {
     expect(job!.termReason).toBe("max runtime");
   });
 
-  it("ladder: a wake over a RUNNING job holds the rung (live work re-wakes at the rung, not past it)", async () => {
+  it("ladder: a fire over a RUNNING job WAKES the model with the running notice", async () => {
     const { manager, clock, orch } = build({ opts: { wakeLadderMs: [10, 20, 30] } });
     manager.wire();
-    orch.setBusy(true);
+    // The session sits IDLE (the state the ladder wakes): a busy session is
+    // already awake — the notice would double-ping it (no wake while busy).
     const ret = deferred();
     const v = (await consultThreshold(manager, {
       sessionId: "s1",
@@ -436,24 +437,41 @@ describe("JobManager (fake clock)", () => {
       result: ret.promise,
     })) as { kind: string; jobId: string };
 
-    // The job is RUNNING (not settled): no-op wakes must hold the rung at
-    // 0 - the ladder exists to re-invoke the model about live work, and
-    // burning rungs on no-op wakes pushed the next wake past the job's own
-    // settle (the sleep-300 test: zero ladder wakes before the result).
-    clock.advance(clock.now + 10);
-    clock.advance(clock.now + 10);
-    clock.advance(clock.now + 10);
-    expect(orch.wakes).toHaveLength(0);
+    // The job is RUNNING (not settled): the early fires now WAKE (yog#101)
+    // — the fire's content is the running notice. The rung ADVANCES now
+    // (the graduation is live again: 10 → 20 → 30ms fires in this test).
+    clock.advance(clock.now + 10); // fire 1 (rung 0): notice turn, rung → 1
+    await Promise.resolve(); // the notice turn lands (async modelFor lookup)
+    await Promise.resolve();
+    clock.advance(clock.now + 20); // fire 2 (rung 1)
+    await Promise.resolve();
+    await Promise.resolve();
+    clock.advance(clock.now + 30); // fire 3 (rung 2, the ceiling — repeats)
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(orch.wakes).toHaveLength(3); // one notice turn per fire
+    for (const w of orch.wakes) {
+      expect(w.prompt).toContain(`still running: ${v.jobId} — bash, `);
+      expect(w.prompt).toContain("yog jobs");
+      expect(w.revive).toBe(true);
+      expect(w.wake).toBe(true);
+      expect(w.model).toBe("last-model");
+    }
     expect(manager.job(v.jobId!)!.state).toBe("running");
 
-    // Settle while busy; the idle tail delivers. The rung never advanced.
+    // Settle while busy; the idle tail delivers the result (the settle path
+    // is untouched). The notice fires never touched the pending state — and
+    // the model just answered three notice turns; one more wake for the
+    // actual result.
+    // is untouched). The notice fires never touched the pending state.
     await settleJob(v.jobId!, ret, { stdout: "done", exitCode: 0 });
     orch.setBusy(false);
     orch.fireIdle("s1");
     await Promise.resolve();
     await Promise.resolve();
-    expect(orch.wakes).toHaveLength(1);
-    expect(orch.wakes[0]!.prompt).toContain(v.jobId!);
+    expect(orch.wakes).toHaveLength(4);
+    expect(orch.wakes[3]!.prompt).toContain(v.jobId!);
+    expect(orch.wakes[3]!.prompt).toContain("background jobs");
   });
 
   it("ladder: advance on empty wake, hold on delivery, reset only on queue clear", async () => {

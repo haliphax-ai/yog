@@ -176,12 +176,21 @@ rows):
   sessions (default 4× the slot default). A hung job occupies its slot
   until the cap; a race with no capacity kills the call immediately
   ("no free background-job slot" / "max concurrent jobs").
-- **Wake ladder** — `bgWakeLadderMs` (default 10s → 30m ceiling). A job
-  finishing while the session is idle delivers at once as a _wake turn_
-  (an ordinary turn: own row, events, SSE, hydration; a dormant session
-  is revived). Jobs finishing during a live turn ride the next wake,
-  batched into one shared prompt. The rung advances only when a wake
-  fires with nothing finished and resets only when the queue clears.
+- **Wake ladder** — `bgWakeLadderMs` (default 10s → 30m ceiling). Every
+  fire the ladder makes carries content (yog#101): a fire over **live
+  work** (a running job, the session idle, nothing settled) WAKES the
+  model — a real `revive: true` turn whose prompt is a one-line notice
+  (job id, tool, elapsed, the `yog jobs <id>` pointer), so the model
+  decides: kill the job, do side work, or keep waiting. A busy session is
+  already awake — no notice turn; a fire with settled-but-undelivered
+  jobs delivers them instead (one wake per fire, never two). The rung
+  ADVANCES when a fire lands with nothing settled — over live work too
+  (each fire just woke the model about it; the ceiling rung repeats, so a
+  hung job keeps re-waking at the ceiling cadence) — and resets only when
+  the queue clears. A job finishing while the session is idle still
+  delivers at once as a _wake turn_ (an ordinary turn: own row, events,
+  SSE, hydration; a dormant session is revived), and jobs finishing
+  during a live turn ride the next wake, batched into one shared prompt.
 - **Cap** — `bgJobMaxMs` (default 6h) terminates a still-running job
   ("max runtime"); the termination rides a wake turn like any result.
 - **`turn.abort` while idle** — kills every job for the session, wipes
