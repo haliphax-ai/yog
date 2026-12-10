@@ -155,7 +155,14 @@ async function raceAgainstDetach(
       policy.thresholdMs,
     );
     timer.unref?.();
-  });
+
+  // Expose the threshold-promis's resolver on the detach call so the
+  // manager's detachNow() can settle this race immediately on a
+  // successful manual `yog bg` detach, instead of waiting out the
+  // un-cancellable timer until the call's own settlement.
+  (detach.onManualResolve = resolveThreshold);
+
+3cde
   // First settlement wins: a call that beat the threshold must never reach
   // the policy (it already produced a transcript row — a late consult would
   // register a phantom job), and a detached/terminated call drops its timer.
@@ -174,6 +181,12 @@ async function raceAgainstDetach(
         `Check on it with \`yog jobs ${verdict.jobId}\`; kill it with \`kill -- -<pid>\`. ` +
         "Do not re-run this work and do not wait or poll.",
     };
+  }
+  if (verdict.kind === "refuse") {
+    // Manual detach refused (yog#102): the call keeps running in the
+    // foreground — no job row, no kill — and the engine awaits its true
+    // result exactly as if no threshold had fired.
+    return await settledP;
   }
   if (verdict.kind === "refuse") {
     // Manual detach refused (yog#102): the call keeps running in the
