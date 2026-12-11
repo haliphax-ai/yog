@@ -66,7 +66,6 @@ export async function collectTurnSummaries(
   id: string,
 ): Promise<unknown[]> {
   if (typeof store.listTurns !== "function") return [];
-  let turns: unknown[] = [];
   const rows = ((await store.listTurns(id)) ?? []) as Array<Record<string, unknown>>;
   const usageById = new Map<number, { usage?: unknown; durationMs?: number }>();
   if (typeof store.listTurnUsages === "function") {

@@ -3,12 +3,7 @@
  * view (the free abort/purge/wake-stop functions). The manager stays
  * lean: the boundary is the adapter-facing projection, not new state.
  */
-import {
-  abortSessionJobs,
-  purgeSessionJobs,
-  stopSessionWakes,
-  type AbortContext,
-} from "./abort.ts";
+import { abortSessionJobs, purgeSessionJobs, stopSessionWakes } from "./abort.ts";
 import type { JobManager } from "./manager.ts";
 
 export function jobsBoundary(jobs: JobManager): {

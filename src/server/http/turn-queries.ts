@@ -4,7 +4,6 @@ import { activeToolCallFor } from "../../turn/index.ts";
 import { sendErrorWithRequestId, sendJson } from "./reply.ts";
 import type {
   HttpDeps,
-  JobsBoundary,
   MsgCtx,
   OrchestratorBoundary,
   SessionRecord,

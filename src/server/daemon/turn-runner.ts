@@ -13,8 +13,6 @@ import { TurnEngine, type TurnOptions } from "../../turn/index.ts";
 import type { TurnEvent, TurnSink, TurnUsage } from "../../turn/index.ts";
 import {
   deliverPrelude,
-  HARNESS_NOTICE_HINT,
-  HARNESS_NOTICE_TOOL,
   type DeliveredPrelude,
   type PreludeNotice,
   type PreludeSink,

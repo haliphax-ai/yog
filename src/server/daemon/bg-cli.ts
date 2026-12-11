@@ -50,17 +50,17 @@ export function bgCliCommand(manager: Pick<JobManager, "detachNow">): CliCommand
           if (value === undefined) return "error: --wake requires a duration (e.g. 2m)\n";
           const parsed = parseDurationMs(value);
           if (parsed === undefined || parsed <= 0) {
-            return `error: invalid --wake duration \"${value}\"\n`;
+            return `error: invalid --wake duration "${value}"\n`;
           }
           wakeMs = parsed;
         } else if (arg.startsWith("--wake=")) {
           const parsed = parseDurationMs(arg.slice("--wake=".length));
           if (parsed === undefined || parsed <= 0) {
-            return `error: invalid --wake duration \"${arg.slice("--wake=".length)}\"\n`;
+            return `error: invalid --wake duration "${arg.slice("--wake=".length)}"\n`;
           }
           wakeMs = parsed;
         } else {
-          return `error: unknown option \"${arg}\" (expected --wake <duration>)\n`;
+          return `error: unknown option "${arg}" (expected --wake <duration>)\n`;
         }
       }
       const pgid = context?.pgid;
