@@ -177,9 +177,13 @@ rows):
 
 - **Slots** — `bgMaxJobsPerSession` per session (default: the worker-pool
   size, `max(1, cpus - 1)`), plus `bgMaxJobsTotal` daemon-wide across all
-  sessions (default 4× the slot default). A hung job occupies its slot
-  until the cap; a race with no capacity kills the call immediately
-  ("no free background-job slot" / "max concurrent jobs").
+  sessions (default 4× the slot default). A slot is occupied until the
+  job's result is DELIVERED: a settled-but-undelivered job (the session
+  was busy at settle) keeps holding capacity, so a session must collect
+  its results before queueing more work — pending deliveries count
+  against the same ceilings (a hung job occupies its slot until the cap;
+  a race with no capacity kills the call immediately
+  ("no free background-job slot" / "max concurrent jobs")).
 - **Wake ladder** — `bgWakeLadderMs` (default 10s → 30m ceiling). Every
   fire the ladder makes carries content (yog#101): a fire over **live
   work** (a running job, the session idle, nothing settled) WAKES the
