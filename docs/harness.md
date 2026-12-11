@@ -151,7 +151,11 @@ When the background-jobs manager arms it (shipped: `JobManager`,
 
 - **detach** (a session slot is free) — the engine's await resolves with a
   synthetic `{"backgroundJobId": …}` tool result (the transcript gets a
-  normal tool row; no dangling call, no healer involvement), while the
+  normal tool row; no dangling call, no healer involvement). The result
+  also carries a `message` telling the agent the call was detached, the
+  real result will arrive in a later wake turn automatically, how to
+  inspect/kill the job (`yog jobs <id>` / `kill -- -<pid>`), and not to
+  re-run or poll the work, while the
   real result keeps running for the manager to deliver later as a wake
   turn. A detached call is immune to `turn.abort` by construction (the
   registry's abort race disarms), and the bash tool skips its shell-state

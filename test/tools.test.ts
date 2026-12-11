@@ -482,7 +482,7 @@ describe("tool detach seam (issue #90)", () => {
       onEnd: () => void events.push("end"),
     });
     // The engine await resolved with the synthetic row at the threshold.
-    expect(result).toEqual({ backgroundJobId: "job_1" });
+    expect(result).toMatchObject({ backgroundJobId: "job_1" });
     expect(events).toEqual(["start", "end"]);
     // The policy saw the call; the retained result still settles.
     expect(seen[0]).toContain("slow");
@@ -505,7 +505,7 @@ describe("tool detach seam (issue #90)", () => {
     });
     const local = new ToolRegistry([slowTool(40, { late: true })]);
     const result = await local.execute("slow", "{}");
-    expect(result).toEqual({ backgroundJobId: "job_gc" });
+    expect(result).toMatchObject({ backgroundJobId: "job_gc" });
     await new Promise((r) => setTimeout(r, 80));
     // The promise the registry abandoned settled with the real payload —
     // the manager's retained handle never lost it.
@@ -523,7 +523,7 @@ describe("tool detach seam (issue #90)", () => {
       signal: ac.signal,
       isAborted: () => ac.signal.aborted,
     });
-    expect(result).toEqual({ backgroundJobId: "job_abort" });
+    expect(result).toMatchObject({ backgroundJobId: "job_abort" });
     // The abort now fires: a detached call must NOT reject.
     ac.abort(new Error("turn aborted by operator"));
     await new Promise((r) => setTimeout(r, 60));
@@ -628,7 +628,7 @@ describe("tool detach seam (issue #90)", () => {
       const result = await local.execute("bash", JSON.stringify({ command: "echo bg" }), {
         sessionId: "sess-bg-bash",
       });
-      expect(result).toEqual({ backgroundJobId: "job_bash" });
+      expect(result).toMatchObject({ backgroundJobId: "job_bash" });
       await new Promise((r) => setTimeout(r, 120));
       // The detached run settled with state — the tool observed
       // ctx.detached and skipped the saveState write-back entirely.

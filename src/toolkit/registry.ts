@@ -166,7 +166,14 @@ async function raceAgainstDetach(
     ctx.detached = verdict.jobId;
     // Abort bookkeeping fires at detach (the finally below): from the
     // turn's perspective the call is over; the job carries on.
-    return { backgroundJobId: verdict.jobId };
+    return {
+      backgroundJobId: verdict.jobId,
+      message:
+        `detached to background job ${verdict.jobId}; it is still running. ` +
+        "Its full result will be delivered automatically in a later wake turn. " +
+        `Check on it with \`yog jobs ${verdict.jobId}\`; kill it with \`kill -- -<pid>\`. ` +
+        "Do not re-run this work and do not wait or poll.",
+    };
   }
   if (verdict.kind === "refuse") {
     // Manual detach refused (yog#102): the call keeps running in the
