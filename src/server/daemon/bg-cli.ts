@@ -50,29 +50,17 @@ export function bgCliCommand(manager: Pick<JobManager, "detachNow">): CliCommand
           if (value === undefined) return "error: --wake requires a duration (e.g. 2m)\n";
           const parsed = parseDurationMs(value);
           if (parsed === undefined || parsed <= 0) {
-<<<<<<< HEAD
             return `error: invalid --wake duration "${value}"\n`;
-=======
-            return `error: invalid --wake duration \"${value}\"\n`;
->>>>>>> 4587e71 (feat(jobs): yog bg — agent-intentional background detach (yog#102))
           }
           wakeMs = parsed;
         } else if (arg.startsWith("--wake=")) {
           const parsed = parseDurationMs(arg.slice("--wake=".length));
           if (parsed === undefined || parsed <= 0) {
-<<<<<<< HEAD
             return `error: invalid --wake duration "${arg.slice("--wake=".length)}"\n`;
           }
           wakeMs = parsed;
         } else {
           return `error: unknown option "${arg}" (expected --wake <duration>)\n`;
-=======
-            return `error: invalid --wake duration \"${arg.slice("--wake=".length)}\"\n`;
-          }
-          wakeMs = parsed;
-        } else {
-          return `error: unknown option \"${arg}\" (expected --wake <duration>)\n`;
->>>>>>> 4587e71 (feat(jobs): yog bg — agent-intentional background detach (yog#102))
         }
       }
       const pgid = context?.pgid;
