@@ -146,7 +146,9 @@ async function raceAgainstDetach(
   call: DetachCall,
 ): Promise<ToolResult> {
   let timer: NodeJS.Timeout | undefined;
+  let resolveThresholdP: ((verdict: DetachVerdict) => void) | undefined;
   const thresholdP = new Promise<DetachVerdict>((resolve) => {
+    resolveThresholdP = resolve;
     timer = setTimeout(
       () =>
         void policy
@@ -156,6 +158,10 @@ async function raceAgainstDetach(
     );
     timer.unref?.();
   });
+  // Manual-detach seam (yog#102): stash the threshold promise's resolver
+  // on the call so JobManager.detachNow() can fire it the moment a manual
+  // `yog bg` lands mid-call, instead of the turn idling until the timer.
+  call.onManualResolve = (verdict: DetachVerdict) => resolveThresholdP?.(verdict);
   // First settlement wins: a call that beat the threshold must never reach
   // the policy (it already produced a transcript row — a late consult would
   // register a phantom job), and a detached/terminated call drops its timer.
