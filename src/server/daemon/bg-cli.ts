@@ -30,6 +30,40 @@ export function parseDurationMs(raw: string): number | undefined {
   return n * scale;
 }
 
+/** Either a parsed `--wake` value or the refusal line to print. */
+type WakeParse = { wakeMs?: number; error?: string };
+
+/** Parse the two `--wake` forms (`--wake 2m`, `--wake=2m`) into a duration. */
+function parseWakeArg(raw: string): WakeParse {
+  const parsed = parseDurationMs(raw);
+  if (parsed === undefined || parsed <= 0) {
+    return { error: `error: invalid --wake duration "${raw}"\n` };
+  }
+  return { wakeMs: parsed };
+}
+
+/**
+ * Parse the `bg` arguments: at most one `--wake` (either form). Returns
+ * the parsed wake delay or the refusal line to print.
+ */
+function parseArgs(args: readonly string[]): WakeParse {
+  let result: WakeParse = {};
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--wake") {
+      const value = args[++i];
+      if (value === undefined) return { error: "error: --wake requires a duration (e.g. 2m)\n" };
+      result = parseWakeArg(value);
+    } else if (arg.startsWith("--wake=")) {
+      result = parseWakeArg(arg.slice("--wake=".length));
+    } else {
+      return { error: `error: unknown option "${arg}" (expected --wake <duration>)\n` };
+    }
+    if (result.error !== undefined) return result;
+  }
+  return result;
+}
+
 /** The command the agent-CLI registry serves for manual detach. */
 export function bgCliCommand(manager: Pick<JobManager, "detachNow">): CliCommand {
   return {
@@ -42,32 +76,13 @@ export function bgCliCommand(manager: Pick<JobManager, "detachNow">): CliCommand
       if (sessionId === undefined || sessionId === "") {
         return "error: no session context (yog bg must run inside a session's bash call)\n";
       }
-      let wakeMs: number | undefined;
-      for (let i = 0; i < args.length; i++) {
-        const arg = args[i]!;
-        if (arg === "--wake") {
-          const value = args[++i];
-          if (value === undefined) return "error: --wake requires a duration (e.g. 2m)\n";
-          const parsed = parseDurationMs(value);
-          if (parsed === undefined || parsed <= 0) {
-            return `error: invalid --wake duration "${value}"\n`;
-          }
-          wakeMs = parsed;
-        } else if (arg.startsWith("--wake=")) {
-          const parsed = parseDurationMs(arg.slice("--wake=".length));
-          if (parsed === undefined || parsed <= 0) {
-            return `error: invalid --wake duration "${arg.slice("--wake=".length)}"\n`;
-          }
-          wakeMs = parsed;
-        } else {
-          return `error: unknown option "${arg}" (expected --wake <duration>)\n`;
-        }
-      }
+      const parsed = parseArgs(args);
+      if (parsed.error !== undefined) return parsed.error;
       const pgid = context?.pgid;
       const verdict = await manager.detachNow({
         sessionId,
         ...(pgid !== undefined ? { callerPgid: pgid } : {}),
-        ...(wakeMs !== undefined ? { wakeMs } : {}),
+        ...(parsed.wakeMs !== undefined ? { wakeMs: parsed.wakeMs } : {}),
       });
       if (verdict.kind === "detach") return `${verdict.jobId}\n`;
       return `error: ${verdict.reason}\n`;

@@ -16,6 +16,25 @@ export interface ShellSnapshot {
   readonly functions: string;
 }
 
+/**
+ * Options for a bash run beyond the script itself. Shared by the client
+ * (`WorkerClient.runBash`), the worker (`runBash`), and the pool (which
+ * forwards a subset of `WorkerPoolRunOptions`), so the "which fields are
+ * optional and why" docs live in one place next to `BashRunRequest`.
+ */
+export interface BashRunOptions {
+  /** Same field as {@link BashRunRequest.stateDir}. */
+  readonly stateDir?: string;
+  /** Same field as {@link BashRunRequest.restore}. */
+  readonly restore?: Partial<ShellSnapshot>;
+  /** Same field as {@link BashRunRequest.extraPath}. */
+  readonly extraPath?: readonly string[];
+  /** Same field as {@link BashRunRequest.cliBin}. */
+  readonly cliBin?: string;
+  /** Same field as {@link BashRunRequest.sessionId}. */
+  readonly sessionId?: string;
+}
+
 /** A request to run a bash script in the worker's persistent shell. */
 export interface BashRunRequest {
   readonly type: "bash.run";

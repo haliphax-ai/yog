@@ -69,14 +69,20 @@ function currentChildPids(): WorkerPidResponse {
  * scatter state across whatever directories the script visited. The
  * snapshot must live at a fixed, absolute path.
  */
-async function runBash(
-  script: string,
-  stateDirArg?: string,
-  restore?: Partial<import("./protocol.ts").ShellSnapshot>,
-  extraPath: readonly string[] = [],
-  cliBin?: string,
-  sessionId?: string,
-): Promise<WorkerResponse> {
+async function runBash(payload: {
+  script: string;
+  stateDir?: string;
+  restore?: Partial<import("./protocol.ts").ShellSnapshot>;
+  extraPath?: readonly string[];
+  cliBin?: string;
+  sessionId?: string;
+}): Promise<WorkerResponse> {
+  const script = payload.script;
+  const extraPath = payload.extraPath ?? [];
+  const cliBin = payload.cliBin;
+  const sessionId = payload.sessionId;
+  const stateDirArg = payload.stateDir;
+  const restore = payload.restore;
   const agentHome = process.env["HOME"] ?? "/root";
   const stateDir = resolveStateDir(stateDirArg, agentHome);
   if (stateDir && restore) {
@@ -214,14 +220,7 @@ rl.on("line", (line) => {
   chain = chain.then(async () => {
     let resp: WorkerResponse;
     if (payload.type === "bash.run") {
-      resp = await runBash(
-        payload.script,
-        payload.stateDir,
-        payload.restore,
-        payload.extraPath ?? [],
-        payload.cliBin,
-        payload.sessionId,
-      );
+      resp = await runBash(payload);
     } else {
       resp = { ok: false, error: `unknown request type: ${JSON.stringify(payload)}` };
     }

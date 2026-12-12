@@ -9,6 +9,7 @@ import { spawn, type ChildProcess, type SpawnOptions } from "../host.ts";
 import {
   decodeFrame,
   encodeFrame,
+  type BashRunOptions,
   type ShellSnapshot,
   type WorkerRequest,
   type WorkerResponse,
@@ -160,14 +161,7 @@ export class WorkerClient {
    * changes persist into later calls). The daemon supplies the per-session
    * directory (`<stateRoot>/harness/<sessionId>`).
    */
-  runBash(
-    script: string,
-    stateDir?: string,
-    restore?: Partial<ShellSnapshot>,
-    extraPath?: readonly string[],
-    cliBin?: string,
-    sessionId?: string,
-  ): Promise<WorkerResponse> {
+  runBash(script: string, opts: BashRunOptions = {}): Promise<WorkerResponse> {
     if (this.#closed) {
       return Promise.reject(new Error("worker closed"));
     }
@@ -175,11 +169,11 @@ export class WorkerClient {
     const request: WorkerRequest = {
       type: "bash.run",
       script,
-      ...(stateDir !== undefined ? { stateDir } : {}),
-      ...(restore ? { restore } : {}),
-      ...(extraPath && extraPath.length > 0 ? { extraPath: [...extraPath] } : {}),
-      ...(cliBin !== undefined ? { cliBin } : {}),
-      ...(sessionId !== undefined ? { sessionId } : {}),
+      ...opts,
+      // The options object carries optional fields verbatim; only
+      // extraPath is forced to a distinct wire value (omitted vs empty
+      // matters, and the caller may pass a default empty array).
+      ...(opts.extraPath && opts.extraPath.length > 0 ? { extraPath: [...opts.extraPath] } : {}),
     };
     this.#inFlightIds.add(id);
     return new Promise((resolve, reject) => {

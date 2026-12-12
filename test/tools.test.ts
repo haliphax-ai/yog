@@ -28,7 +28,7 @@ let worker: WorkerClient | undefined;
 beforeAll(async () => {
   // Wire a real worker as the bash executor (mirrors the composition root).
   worker = await WorkerClient.start();
-  setBashExecutor((script, opts) => worker!.runBash(script, opts?.stateDir, opts?.restore));
+  setBashExecutor((script, opts) => worker!.runBash(script, { stateDir: opts?.stateDir, restore: opts?.restore }));
 });
 
 afterAll(async () => {
@@ -201,7 +201,7 @@ describe("shell snapshot provider keying", () => {
       setShellStateProvider(undefined);
       if (worker) {
         const w = worker;
-        setBashExecutor((script, opts) => w.runBash(script, opts?.stateDir, opts?.restore));
+        setBashExecutor((script, opts) => w.runBash(script, { stateDir: opts?.stateDir, restore: opts?.restore }));
       } else {
         setBashExecutor(undefined);
       }
@@ -637,7 +637,7 @@ describe("tool detach seam (issue #90)", () => {
       setShellStateProvider(undefined);
       if (worker) {
         const w = worker;
-        setBashExecutor((script, opts) => w.runBash(script, opts?.stateDir, opts?.restore));
+        setBashExecutor((script, opts) => w.runBash(script, { stateDir: opts?.stateDir, restore: opts?.restore }));
       } else {
         setBashExecutor(undefined);
       }

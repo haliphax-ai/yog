@@ -104,14 +104,13 @@ export class WorkerPool {
     try {
       const client = clients[idx];
       if (!client) throw new Error(`no worker at index ${idx}`);
-      return await client.runBash(
-        script,
-        opts?.stateDir,
-        opts?.restore,
-        opts?.extraPath,
-        opts?.cliBin,
-        opts?.sessionId ?? (opts?.runKey === undefined ? sessionId : undefined),
-      );
+      return await client.runBash(script, {
+        stateDir: opts?.stateDir,
+        restore: opts?.restore,
+        extraPath: opts?.extraPath,
+        cliBin: opts?.cliBin,
+        sessionId: opts?.sessionId ?? (opts?.runKey === undefined ? sessionId : undefined),
+      });
     } finally {
       this.#inFlight[idx] = (this.#inFlight[idx] ?? 1) - 1;
       if (this.#running.get(key) === idx) this.#running.delete(key);
