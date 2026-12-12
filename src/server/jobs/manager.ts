@@ -63,6 +63,20 @@ import {
   sliceToWakeCap,
 } from "./ladder.ts";
 import type { AbortContext } from "./abort.ts";
+import {
+  armSessionLadder,
+  cancelSessionLadder,
+  maybeDeliver as deliverPending,
+  subscribeIdle as subscribeSessionIdle,
+  type WakeContext,
+} from "./wake-operator.ts";
+import {
+  capacityVerdict as detachCapacityVerdict,
+  detachNow as detachNowOp,
+  detachPolicy,
+  type DetachContext,
+  type InFlightEntry,
+} from "./detach.ts";
 import { jobSettledEvent, jobStartedEvent } from "./events.ts";
 import { PRUNE_SWEEP_MS, pruneExpiredJobs } from "./prune.ts";
 
@@ -84,14 +98,8 @@ export class JobManager {
    * registry's timer cannot be canceled from here, and the engine await
    * must resolve with the row the agent already saw).
    */
-  readonly #inFlight = new Map<
-    string,
-    {
-      call: DetachCall;
-      timer?: { readonly active: boolean; readonly dueAt: number };
-      jobId?: string;
-    }
-  >();
+  /** In-flight detachable calls per session (owned by the detach operator). */
+  readonly #inFlight = new Map<string, InFlightEntry>();
   /** Per-job cap timers (canceled at settle/terminate, not at unwire-only). */
   readonly #capTimers = new Map<string, { readonly active: boolean; readonly dueAt: number }>();
   /** The hourly settled-job TTL sweep (re-arms itself; one live at most). */
@@ -124,7 +132,7 @@ export class JobManager {
   wire(): void {
     if (this.#policyArmed) return;
     this.#policyArmed = true;
-    setToolDetachPolicy(this.#policy());
+    setToolDetachPolicy(detachPolicy(this.#detachCtx()));
     this.#armPruneSweep();
   }
 
@@ -244,141 +252,6 @@ export class JobManager {
   }
 
   // ── the detach policy (the toolkit seam) ─────────────────────────────────
-
-  /** Record an in-flight call (policy `onArm`): timer + settle cleanup. */
-  #armInFlight(call: DetachCall): void {
-    const sessionId = call.sessionId;
-    if (sessionId === undefined) return;
-    const entry: {
-      call: DetachCall;
-      timer?: { readonly active: boolean; readonly dueAt: number };
-      jobId?: string;
-    } = {
-      call,
-    };
-    entry.timer = this.#sched.after(this.#opts.detachMs, () => {
-      // The threshold fires now (the registry's own timer); after the
-      // verdict the entry is no longer a manual-detach candidate, and the
-      // resolver handle must not outlive it.
-      if (this.#inFlight.get(sessionId) === entry) this.#inFlight.delete(sessionId);
-      entry.call.onManualResolve = undefined;
-    });
-    // Settled without detaching (a fast call that beat the threshold never
-    // consults the policy, but its entry must not linger either).
-    void call.result
-      .catch(() => undefined)
-      .then(() => {
-        if (this.#inFlight.get(sessionId) === entry) {
-          if (entry.timer !== undefined) this.#sched.cancel(entry.timer);
-          entry.call.onManualResolve = undefined;
-          this.#inFlight.delete(sessionId);
-        }
-      });
-    this.#inFlight.set(sessionId, entry);
-  }
-
-  /**
-   * The policy the registry consults at every threshold. Free slot →
-   * register + rekey + stamp pid + arm timers and answer `detach`; slots
-   * full → terminate (bash: session-keyed kill; generic: abandon).
-   * `onArm` records every in-flight call so `yog bg` (yog#102) can detach
-   * it ahead of the timer.
-   */
-  #policy(): ToolDetachPolicy {
-    return {
-      thresholdMs: this.#opts.detachMs,
-      onArm: (call: DetachCall) => this.#armInFlight(call),
-      onThreshold: (call: DetachCall) => this.#thresholdVerdict(call),
-    };
-  }
-
-  /**
-   * The policy verdict at every threshold. Free slot → register + rekey +
-   * stamp pid + arm timers and answer `detach`; slots full → terminate
-   * (bash: session-keyed kill; generic: abandon).
-   */
-  async #thresholdVerdict(call: DetachCall): Promise<DetachVerdict> {
-    const sessionId = call.sessionId;
-    if (sessionId === undefined) {
-      // Non-session callers (the CLI path): nothing manages them.
-      return { kind: "terminate", reason: "background jobs are session-scoped" };
-    }
-    // A manual `yog bg` may have detached this very call ahead of the
-    // timer (yog#102): answer the SAME jobId — the engine await resolves
-    // with the row the agent already saw, and no phantom second job is
-    // registered over the shared result promise.
-    const manual = this.#inFlight.get(sessionId);
-    if (manual !== undefined && manual.jobId !== undefined) {
-      return { kind: "detach", jobId: manual.jobId };
-    }
-    const st = this.#session(sessionId);
-    // Capacity = live + undelivered pendings (both hold the job's result
-    // in memory and both are owed a wake): a slot frees at settle, but the
-    // job stays under the cap until DELIVERED — or a busy session piles
-    // pendings past its slots and floods the next wake turn.
-    const verdict = this.capacityVerdict(sessionId, "terminate");
-    if (verdict !== undefined) return await verdict;
-    return await this.#detachVerdict(call, sessionId, st);
-  }
-
-  /**
-   * The capacity check both detach paths share (yog#102): full per-session
-   * slots or the daemon-wide ceiling → a verdict of `mode`. The threshold
-   * race TERMINATES the call (the model gets an error row now); a manual
-   * `yog bg` REFUSES — the caller's shell call keeps running in the
-   * foreground. Returns undefined when a slot is free.
-   */
-  capacityVerdict(
-    sessionId: string,
-    mode: "terminate" | "refuse",
-  ): Promise<DetachVerdict> | undefined {
-    const st = this.#session(sessionId);
-    const reason =
-      st.running + st.pending.length >= this.#opts.maxJobsPerSession
-        ? "no free background-job slot"
-        : this.#totalUnsettled() >= this.#opts.maxJobsTotal
-          ? "max concurrent jobs"
-          : undefined;
-    if (reason === undefined) return undefined;
-    return mode === "terminate"
-      ? this.#terminateVerdict(sessionId, reason)
-      : Promise.resolve({ kind: "refuse", reason });
-  }
-
-  /** No free capacity: kill the call via the session key (bash) / abandon. */
-  async #terminateVerdict(sessionId: string, reason: JobTermReason): Promise<DetachVerdict> {
-    await this.#poolView?.abortRun(sessionId).catch(() => false);
-    return { kind: "terminate", reason };
-  }
-
-  /** The daemon-wide count of unsettled jobs (running + undelivered). */
-  #totalUnsettled(): number {
-    let total = 0;
-    for (const st of this.#sessions.values()) total += st.running + st.pending.length;
-    return total;
-  }
-
-  /** Free slot: register the job, hand over the result, arm the timers. */
-  async #detachVerdict(
-    call: DetachCall,
-    sessionId: string,
-    st: JobSessionState,
-  ): Promise<DetachVerdict> {
-    const job: BackgroundJob = {
-      id: `bg_${newSessionId()}`,
-      sessionId,
-      tool: call.tool,
-      argsJson: call.argsJson,
-      // The call's TRUE wall-clock start (stamped by the registry when
-      // the tool run began, and carried on DetachCall): elapsed/duration
-      // is TOTAL runtime — threshold-to-settle is only the background tail.
-      startedAt: call.startedAt,
-      state: "running",
-    };
-    this.#register(job, st);
-    this.#retainResult(job.id, call.result);
-    return { kind: "detach", jobId: job.id };
-  }
 
   /** Register the job: row, slot, pool rekey, pid stamp, cap + ladder. */
   #register(job: BackgroundJob, st: JobSessionState): void {
@@ -542,204 +415,70 @@ export class JobManager {
     if (job.delivered) return;
     const st = this.#session(job.sessionId);
     if (!st.pending.includes(job.id)) st.pending.push(job.id);
-    if (wakeup) this.#subscribeIdle(job.sessionId);
+    if (wakeup) subscribeSessionIdle(this.#wakeCtx(), job.sessionId);
   }
 
-  /** Subscribe the tail-settles delivery (one live subscription/session). */
-  #subscribeIdle(sessionId: string): void {
-    if (this.#idleSubs.has(sessionId)) return;
-    const orch = this.#orch;
-    if (orch?.onIdle === undefined) return;
-    const unsub = orch.onIdle(sessionId, () => {
-      this.#idleSubs.delete(sessionId);
-      void this.#maybeDeliver(sessionId);
-    });
-    this.#idleSubs.set(sessionId, unsub);
+  /** The wake operator's view (the free functions' state, see wake-operator). */
+  #wakeCtx(): WakeContext {
+    return {
+      jobs: this.#jobs,
+      sessions: this.#sessions,
+      idleSubs: this.#idleSubs,
+      opts: this.#opts,
+      deps: this.#deps,
+      orch: this.#orch,
+      sched: this.#sched,
+      session: (id) => this.#session(id),
+    };
   }
 
-  /**
-   * Deliver pending jobs when the session is idle: one wake turn, one
-   * shared prompt, capped at `maxJobsPerWake` jobs (the overflow stays
-   * pending and rides the next wake). Busy sessions keep their pending
-   * set (rides the next wake or the tail-settles callback).
-   */
-  async #maybeDeliver(sessionId: string): Promise<void> {
-    const st = this.#session(sessionId);
-    const orch = this.#orch;
-    if (st.pending.length === 0 || orch === undefined) return;
-    if (orch.isBusy?.(sessionId) === true) return;
-    const jobs = collectPending((id) => this.#jobs.get(id), st.pending);
-    if (jobs.length === 0) return;
-    // Context-window guard: cap the BATCH of jobs a wake turn delivers.
-    // Each job carries its already-truncated streams (up to ~50k serialized
-    // chars), so an unbounded batch multiplies that budget: 203 detached
-    // jobs once produced a 3.2 MB prompt (turn 635, session fe74e3b7) and a
-    // guaranteed 400 from the provider. The cap slices BEFORE the prompt
-    // is built (the header must count the delivered slice, not the queue);
-    // the overflow stays pending and rides the next wake turn.
-    const slice = sliceToWakeCap(jobs, st.pending, this.#opts.maxJobsPerWake);
-    st.pending = slice.pending;
-    const deliverable = slice.delivered;
-    const prompt = buildWakePrompt(deliverable, this.#opts.toolOutputLimit);
-    if (prompt === undefined) return;
-    for (const job of deliverable) job.delivered = true;
-    // Rung resets only when the queue clears; otherwise the rung holds.
-    if (queueCleared([...this.#jobs.values()], sessionId)) this.#resetRung(sessionId);
-    await this.#runWakeTurn(sessionId, orch, prompt);
-    // A deferred overflow rides the same hot-loop guard: the ladder timer
-    // re-arms at the current rung and delivers the next slice.
-    this.#armLadder(sessionId);
-  }
-
-  /** Reset the rung to 0 and drop the ladder timer (queue cleared). */
-  #resetRung(sessionId: string): void {
-    this.#session(sessionId).rung = 0;
-    this.#cancelLadder(sessionId);
-  }
-
-  /** Cancel the session's ladder timer, if one is armed. */
-  #cancelLadder(sessionId: string): void {
-    const st = this.#session(sessionId);
-    if (st.ladderTimer === undefined) return;
-    this.#sched.cancel(st.ladderTimer);
-    st.ladderTimer = undefined;
-  }
-
-  /** Fire one wake turn (ordinary turn: own row, events, SSE, revive). */
-  async #runWakeTurn(sessionId: string, orch: OrchestratorLike, prompt: string): Promise<void> {
-    const lookedUp = await this.#deps.modelFor?.(sessionId);
-    const model = lookedUp ?? this.#opts.modelId;
-    // The `wake` marker rides the turn row: the transcript summary carries
-    // it (turnSummaryRow), so a client can style the wake prompt row as
-    // harness-internal instead of user-typed.
-    const handle = orch.runTurn(sessionId, { prompt, model, revive: true, wake: true });
-    void handle.promise.catch(() => undefined);
-  }
-
-  /** Arm the ladder timer at the current rung (never two at once). */
+  /** Arm the session's ladder timer (delegates to the wake operator). */
   #armLadder(sessionId: string): void {
-    const st = this.#session(sessionId);
-    if (st.ladderTimer !== undefined || queueCleared([...this.#jobs.values()], sessionId)) return;
-    const ms = rungDelayMs(this.#opts.wakeLadderMs, st.rung);
-    st.ladderTimer = this.#sched.after(ms, () => {
-      st.ladderTimer = undefined;
-      this.#onWake(sessionId);
-    });
+    armSessionLadder(this.#wakeCtx(), sessionId);
   }
 
-  /**
-   * Fire-on-demand detach (yog#102): the `yog bg` agent-CLI command
-   * detaches the CALLER'S live run immediately instead of waiting for the
-   * threshold. Guards, in order:
-   *
-   * - unknown session → refuse (nothing to detach);
-   * - no live run under the session key → refuse (the caller's call is
-   *   not foreground work this daemon tracks — a detached tail, an
-   *   already-settled call, or a stray shell);
-   * - pgid mismatch → refuse (a stale caller: a newer call replaced the
-   *   run under the key, or the "caller" is not the wrapper child — e.g.
-   *   a `setsid` impostor; the daemon-side truth is `runPid(sessionKey)`).
-   * - capacity full → refuse (NOT terminate: the caller's own shell call
-   *   must survive — it is the work in question).
-   *
-   * The detach itself is the ordinary register path (#register rekeys the
-   * live run under `bg:<jobId>` — an ordinary detached job), plus the
-   * `--wake` rung seed: the session rung snaps to the requested delay so
-   * the first fire lands there, then advances toward the ceiling.
-   */
-  async detachNow(req: DetachRequest): Promise<DetachVerdict> {
-    const { sessionId, callerPgid, wakeMs } = req;
-    if (callerPgid !== undefined) {
-      const live = this.#poolView.runPid?.(`${sessionId}`);
-      const ids = live === undefined ? undefined : await live.catch(() => undefined);
-      // A null/mismatched pgid means the run under the session key is not
-      // the caller: newer call, detached tail (rekeyed to bg:), or no run.
-      if (ids === undefined || ids.pgid === null || ids.pgid !== callerPgid) {
-        return { kind: "refuse", reason: "no live foreground run for this session (stale caller)" };
-      }
-    }
-    const st = this.#session(sessionId);
-    const refused = this.capacityVerdict(sessionId, "refuse");
-    if (refused !== undefined) return await refused;
-    // The call to detach is the LIVE one the registry armed (tool, args,
-    // startedAt, and the retained result promise) — the CLI handler cannot
-    // see any of it. An absent entry means nothing detachable is running
-    // for this session (already settled, a detached tail, or no call).
-    const manual = this.#inFlight.get(sessionId);
-    if (manual === undefined) {
-      return {
-        kind: "refuse",
-        reason: "no live foreground run for this session (already settled or detached)",
-      };
-    }
-    const verdict = await this.#detachVerdict(manual.call, sessionId, st);
-    // The manual detach took over the in-flight entry: cancel its
-    // threshold timer and stamp the jobId so the LATER threshold fire
-    // (the registry's own timer) re-answers the same id (idempotent).
-    if (verdict.kind === "detach") {
-      if (manual.timer !== undefined) this.#sched.cancel(manual.timer);
-      manual.jobId = verdict.jobId;
-      // Fire the resolver the registry stashed (yog#102): the manual
-      // `yog bg` detaches NOW, resolving the engine's await immediately.
-      manual.call.onManualResolve?.(verdict);
-    } else {
-      // Refusal: drop the resolver handle so a stale callback cannot
-      // pre-empt a later, unrelated threshold race.
-      manual.call.onManualResolve = undefined;
-    }
-    if (verdict.kind === "detach" && wakeMs !== undefined) {
-      // Seed the ladder at the snapped rung: cancel the rung-0 timer the
-      // register armed, set the rung, and re-arm — the first fire lands at
-      // the requested delay, then advances toward the ceiling (a826ac8).
-      this.#cancelLadder(sessionId);
-      st.rung = snapRung(this.#opts.wakeLadderMs, wakeMs);
-      this.#armLadder(sessionId);
-    }
-    return verdict;
+  /** Cancel the session's ladder timer (delegates to the wake operator). */
+  #cancelLadder(sessionId: string): void {
+    cancelSessionLadder(this.#wakeCtx(), sessionId);
   }
 
-  /**
-   * A wake fired — every fire carries content (yog#101):
-   *
-   * - a fire over LIVE work (a running job, the session idle, nothing
-   *   settled) WAKES the model: a real `revive: true` turn carrying the
-   *   one-line running notice (id, tool, elapsed, the `yog jobs <id>`
-   *   pointer), so the model decides — kill the job, do side work, or
-   *   keep waiting. A busy session is already awake: no notice turn (the
-   *   settle/idle path covers delivery); a fire with settled pendings
-   *   delivers them instead (one wake per fire, never two);
-   * - nothing settled (no pendings): the rung ADVANCES over live work —
-   *   the graduation cb9afe0 froze. Fires carry content now, so the
-   *   sleep-300 bug (no-op fires burning rungs) is gone: 10s → … → the
-   *   ceiling rung, which repeats — live work re-wakes, it never ages
-   *   out (#85: the ladder tops out and keeps waking at the ceiling).
-   * - nothing settled AND nothing running: the queue cleared, no wake is
-   *   owed — the fire advances the rung and re-arms.
-   */
-  #onWake(sessionId: string): void {
-    const orch = this.#orch;
-    const st = this.#session(sessionId);
-    const live = [...this.#jobs.values()].filter(
-      (j) => j.sessionId === sessionId && j.state === "running" && !j.delivered,
+  /** Deliver pending jobs when the session is idle (wake operator). */
+  #maybeDeliver(sessionId: string): Promise<void> {
+    return deliverPending(this.#wakeCtx(), sessionId);
+  }
+
+  /** The detach operator's view (the free functions' state, see detach.ts). */
+  #detachCtx(): DetachContext {
+    return {
+      jobs: this.#jobs,
+      sessions: this.#sessions,
+      inFlight: this.#inFlight,
+      opts: this.#opts,
+      deps: this.#deps,
+      sched: this.#sched,
+      poolView: this.#poolView,
+      session: (id) => this.#session(id),
+      register: (job, st) => this.#register(job, st),
+      retainResult: (jobId, result) => this.#retainResult(jobId, result),
+    };
+  }
+
+  /** The capacity check both detach paths share (delegates to detach.ts). */
+  capacityVerdict(
+    sessionId: string,
+    mode: "terminate" | "refuse",
+  ): Promise<DetachVerdict> | undefined {
+    return detachCapacityVerdict(this.#detachCtx(), sessionId, mode);
+  }
+
+  /** Fire-on-demand detach (`yog bg` — delegates to detach.ts). */
+  detachNow(req: DetachRequest): Promise<DetachVerdict> {
+    return detachNowOp(
+      this.#detachCtx(),
+      (id) => this.#armLadder(id),
+      (id) => this.#cancelLadder(id),
+      req,
     );
-    if (
-      live.length > 0 &&
-      st.pending.length === 0 &&
-      orch !== undefined &&
-      orch.isBusy?.(sessionId) !== true
-    ) {
-      // Live work: the fire IS the wake — one-line notice, revive turn.
-      void this.#runWakeTurn(sessionId, orch, liveWorkNotice(live, this.#sched.now()));
-    }
-    if (st.pending.length === 0) {
-      // Nothing settled since the last wake: advance toward the ceiling
-      // (over live work too — the fire just woke the model about it).
-      st.rung = advanceRung(this.#opts.wakeLadderMs, st.rung);
-    }
-    void this.#maybeDeliver(sessionId);
-    // Keep waking at the (advanced) rung while jobs are live — a hung job
-    // occupies its slot and the ladder tops out at the ceiling.
-    this.#armLadder(sessionId);
   }
 }
 
