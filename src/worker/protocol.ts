@@ -16,6 +16,25 @@ export interface ShellSnapshot {
   readonly functions: string;
 }
 
+/**
+ * Options for a bash run beyond the script itself. Shared by the client
+ * (`WorkerClient.runBash`), the worker (`runBash`), and the pool (which
+ * forwards a subset of `WorkerPoolRunOptions`), so the "which fields are
+ * optional and why" docs live in one place next to `BashRunRequest`.
+ */
+export interface BashRunOptions {
+  /** Same field as {@link BashRunRequest.stateDir}. */
+  readonly stateDir?: string;
+  /** Same field as {@link BashRunRequest.restore}. */
+  readonly restore?: Partial<ShellSnapshot>;
+  /** Same field as {@link BashRunRequest.extraPath}. */
+  readonly extraPath?: readonly string[];
+  /** Same field as {@link BashRunRequest.cliBin}. */
+  readonly cliBin?: string;
+  /** Same field as {@link BashRunRequest.sessionId}. */
+  readonly sessionId?: string;
+}
+
 /** A request to run a bash script in the worker's persistent shell. */
 export interface BashRunRequest {
   readonly type: "bash.run";
@@ -47,9 +66,20 @@ export interface BashRunRequest {
    * outlive its unload. Omitted only by direct worker callers (tests).
    */
   readonly cliBin?: string;
+  /**
+   * The owning session id, stamped into the child env as `YOG_SESSION_ID`
+   * (a fixed plumbing var — the agent-CLI's `yog bg` reads it to name the
+   * session the call belongs to). Omitted by direct worker callers.
+   */
+  readonly sessionId?: string;
 }
 
-export type WorkerRequest = BashRunRequest | BashAbortRequest;
+/** Ask the worker for its current bash child's process ids (out-of-band). */
+export interface BashPidRequest {
+  readonly type: "bash.pid";
+}
+
+export type WorkerRequest = BashRunRequest | BashAbortRequest | BashPidRequest;
 
 /** Ask the worker to kill its currently-running bash child (turn abort). */
 export interface BashAbortRequest {
@@ -75,6 +105,16 @@ export interface BashAbortKilled {
 }
 
 export type WorkerAbortResponse = BashAbortIdle | BashAbortKilled;
+/** Reply to `bash.pid`: the current child's ids, or null when idle. */
+export interface BashPidOk {
+  readonly ok: true;
+  /** The wrapper child's pid; null when no child is running. */
+  readonly pid: number | null;
+  /** The wrapper child's process group id (wrapper runs `detached`). */
+  readonly pgid: number | null;
+}
+
+export type WorkerPidResponse = BashPidOk;
 
 /** Successful bash execution result. */
 export interface BashRunOk {
@@ -82,12 +122,25 @@ export interface BashRunOk {
   readonly stdout: string;
   readonly stderr: string;
   readonly exitCode: number | null;
+  /** The death signal when the child was killed (SIGTERM &c.); null on a
+   *  normal exit. The jobs manager classifies a signal death as a
+   *  TERMINATION — a waking one (yog#146). */
+  readonly signal?: string | null;
   /**
    * Snapshot of the persistent shell state after the run, read back from the
    * state dir. Present only when `stateDir` was provided and the files
    * existed.
    */
   readonly state?: ShellSnapshot;
+  /**
+   * The wrapper child's pid at settle time — forensics for the agent:
+   * the wrapper child was spawned `detached` (own process group), so
+   * `kill -- -<pid>` takes the whole tree. Absent when the child never
+   * spawned.
+   */
+  readonly pid?: number;
+  /** The wrapper child's process group id at settle time (=== `pid`). */
+  readonly pgid?: number;
 }
 
 /** Spawn/exec failure or malformed request. */

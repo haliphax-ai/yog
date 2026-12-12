@@ -9,6 +9,7 @@ import { spawn, type ChildProcess, type SpawnOptions } from "../host.ts";
 import {
   decodeFrame,
   encodeFrame,
+  type BashRunOptions,
   type ShellSnapshot,
   type WorkerRequest,
   type WorkerResponse,
@@ -160,13 +161,7 @@ export class WorkerClient {
    * changes persist into later calls). The daemon supplies the per-session
    * directory (`<stateRoot>/harness/<sessionId>`).
    */
-  runBash(
-    script: string,
-    stateDir?: string,
-    restore?: Partial<ShellSnapshot>,
-    extraPath?: readonly string[],
-    cliBin?: string,
-  ): Promise<WorkerResponse> {
+  runBash(script: string, opts: BashRunOptions = {}): Promise<WorkerResponse> {
     if (this.#closed) {
       return Promise.reject(new Error("worker closed"));
     }
@@ -174,10 +169,11 @@ export class WorkerClient {
     const request: WorkerRequest = {
       type: "bash.run",
       script,
-      ...(stateDir !== undefined ? { stateDir } : {}),
-      ...(restore ? { restore } : {}),
-      ...(extraPath && extraPath.length > 0 ? { extraPath: [...extraPath] } : {}),
-      ...(cliBin !== undefined ? { cliBin } : {}),
+      ...opts,
+      // The options object carries optional fields verbatim; only
+      // extraPath is forced to a distinct wire value (omitted vs empty
+      // matters, and the caller may pass a default empty array).
+      ...(opts.extraPath && opts.extraPath.length > 0 ? { extraPath: [...opts.extraPath] } : {}),
     };
     this.#inFlightIds.add(id);
     return new Promise((resolve, reject) => {
@@ -217,6 +213,33 @@ export class WorkerClient {
         resolve: (resp) => {
           const rec = resp as { ok?: boolean; aborted?: boolean };
           resolve(rec.aborted === true);
+        },
+        reject,
+      });
+      try {
+        this.#child.stdin?.write(encodeFrame(id, request));
+      } catch (err) {
+        this.#pending.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  /**
+   * Ask the worker for the bash child currently running in it (out-of-band:
+   * the request never queues behind the serial chain, so a long script does
+   * not hide its own pid). Returns null ids when the worker is idle or
+   * closed.
+   */
+  async bashPid(): Promise<{ pid: number | null; pgid: number | null }> {
+    if (this.#closed) return { pid: null, pgid: null };
+    const id = this.#nextId++;
+    const request: WorkerRequest = { type: "bash.pid" };
+    return await new Promise((resolve, reject) => {
+      this.#pending.set(id, {
+        resolve: (resp) => {
+          const rec = resp as { pid?: number | null; pgid?: number | null };
+          resolve({ pid: rec.pid ?? null, pgid: rec.pgid ?? null });
         },
         reject,
       });

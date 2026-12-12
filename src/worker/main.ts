@@ -10,7 +10,7 @@
  */
 import { createInterface } from "node:readline";
 import { chmod, mkdir, readFile, spawn, writeFile } from "../host.ts";
-import type { WorkerAbortResponse } from "./protocol.ts";
+import type { WorkerAbortResponse, WorkerPidResponse } from "./protocol.ts";
 import { decodeFrame, encodeFrame, type WorkerResponse, type WorkerRequest } from "./protocol.ts";
 import { buildToolEnv, composeWrapper, resolveStateDir } from "./wrapper.ts";
 import { logger } from "../log.ts";
@@ -45,6 +45,22 @@ function abortCurrentChild(): WorkerAbortResponse {
 }
 
 /**
+ * Reply to the out-of-band `bash.pid` request (mirrors `bash.abort`: it
+ * answers the *current* child and never queues behind the serial chain).
+ * Pid/pgid are null when no child is running (idle worker).
+ */
+function currentChildPids(): WorkerPidResponse {
+  const child = currentChild;
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    return { ok: true, pid: null, pgid: null };
+  }
+  // pgid === pid for the wrapper child: it was spawned `detached` (own
+  // process group), so `kill -- -<pid>` addresses the whole tree.
+  const pid = child.pid ?? null;
+  return { ok: true, pid, pgid: pid };
+}
+
+/**
  * Run one script through the persistent-shell wrapper. `stateDir` is
  * resolved here (worker side) before spawning: the daemon supplies the
  * absolute per-session directory, while a relative value is resolved
@@ -53,13 +69,20 @@ function abortCurrentChild(): WorkerAbortResponse {
  * scatter state across whatever directories the script visited. The
  * snapshot must live at a fixed, absolute path.
  */
-async function runBash(
-  script: string,
-  stateDirArg?: string,
-  restore?: Partial<import("./protocol.ts").ShellSnapshot>,
-  extraPath: readonly string[] = [],
-  cliBin?: string,
-): Promise<WorkerResponse> {
+async function runBash(payload: {
+  script: string;
+  stateDir?: string;
+  restore?: Partial<import("./protocol.ts").ShellSnapshot>;
+  extraPath?: readonly string[];
+  cliBin?: string;
+  sessionId?: string;
+}): Promise<WorkerResponse> {
+  const script = payload.script;
+  const extraPath = payload.extraPath ?? [];
+  const cliBin = payload.cliBin;
+  const sessionId = payload.sessionId;
+  const stateDirArg = payload.stateDir;
+  const restore = payload.restore;
   const agentHome = process.env["HOME"] ?? "/root";
   const stateDir = resolveStateDir(stateDirArg, agentHome);
   if (stateDir && restore) {
@@ -73,7 +96,7 @@ async function runBash(
       // child like `sleep` is running — the group kill reaches the child).
       child = spawn("bash", ["-c", composeWrapper(cliBin, extraPath), "harness", script], {
         cwd: agentHome,
-        env: buildToolEnv(stateDir),
+        env: buildToolEnv(stateDir, sessionId),
         detached: true,
       });
     } catch (err) {
@@ -96,14 +119,23 @@ async function runBash(
     };
 
     child.on("error", (err) => settle({ ok: false, error: err.message }));
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
       void (async () => {
         settle({
           ok: true,
           stdout: Buffer.concat(out).toString("utf8"),
           stderr: Buffer.concat(errOut).toString("utf8"),
           exitCode: code,
+          // Death signal: non-null exactly when the child was killed
+          // (SIGTERM from an external kill/OOM/stray pkill). The jobs
+          // manager classifies on this — a signal death is a TERMINATION
+          // that still wakes (yog#146).
+          signal: signal ?? null,
           state: await readState(stateDir),
+          // Settle-time forensics: the wrapper child's ids so the agent can
+          // `kill -- -<pid>` the tree even after a job detaches.
+          pid: child.pid,
+          pgid: child.pid,
         });
       })();
     });
@@ -178,17 +210,17 @@ rl.on("line", (line) => {
     process.stdout.write(encodeFrame(frame.id, abortCurrentChild()));
     return;
   }
+  // bash.pid is likewise out-of-band: it reports the current child without
+  // queueing behind the serial chain (a long script must not hide its pid).
+  if (payload.type === "bash.pid") {
+    process.stdout.write(encodeFrame(frame.id, currentChildPids()));
+    return;
+  }
 
   chain = chain.then(async () => {
     let resp: WorkerResponse;
     if (payload.type === "bash.run") {
-      resp = await runBash(
-        payload.script,
-        payload.stateDir,
-        payload.restore,
-        payload.extraPath ?? [],
-        payload.cliBin,
-      );
+      resp = await runBash(payload);
     } else {
       resp = { ok: false, error: `unknown request type: ${JSON.stringify(payload)}` };
     }

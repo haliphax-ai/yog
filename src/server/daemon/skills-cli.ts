@@ -26,7 +26,7 @@ export function skillsCliCommand(manager: SkillManager): CliCommand {
     name: "skills",
     description: "List, load, or unload skills (list|load|unload|status [name])",
     usage: "skills <list|load|unload|status> [name]",
-    async execute(args) {
+    async execute(args, _context) {
       const [sub = "list", ...rest] = args;
       const result = await dispatchSkillsCommand(manager, [sub, ...rest]);
       if (result.message !== undefined) return `${result.message}\n`;

@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,14 +85,13 @@ describe("WorkerClient", () => {
     const stateDir = mkdtempSync(join(tmpdir(), "yog-worker-state-"));
     const client = await startWorker();
     try {
-      const r1 = await client.runBash(
-        "cd /tmp && export FOO=bar && myfn() { echo fn-ok; }",
+      const r1 = await client.runBash("cd /tmp && export FOO=bar && myfn() { echo fn-ok; }", {
         stateDir,
-      );
+      });
       expectOk(r1);
       expect(r1.exitCode).toBe(0);
 
-      const r2 = await client.runBash('printf "%s|%s|" "$PWD" "$FOO"; myfn', stateDir);
+      const r2 = await client.runBash('printf "%s|%s|" "$PWD" "$FOO"; myfn', { stateDir });
       expectOk(r2);
       expect(r2.stdout).toBe("/tmp|bar|fn-ok\n");
     } finally {
@@ -105,15 +104,15 @@ describe("WorkerClient", () => {
     const dirB = mkdtempSync(join(tmpdir(), "yog-worker-sess-b-"));
     const client = await startWorker();
     try {
-      const rA = await client.runBash("export WHO=a && cd /tmp", dirA);
+      const rA = await client.runBash("export WHO=a && cd /tmp", { stateDir: dirA });
       expectOk(rA);
-      const rB = await client.runBash("export WHO=b && cd /", dirB);
+      const rB = await client.runBash("export WHO=b && cd /", { stateDir: dirB });
       expectOk(rB);
       // Each dir replays only its own snapshot: no cross-session bleed.
-      const rA2 = await client.runBash('printf "%s|%s" "$PWD" "$WHO"', dirA);
+      const rA2 = await client.runBash('printf "%s|%s" "$PWD" "$WHO"', { stateDir: dirA });
       expectOk(rA2);
       expect(rA2.stdout).toBe("/tmp|a");
-      const rB2 = await client.runBash('printf "%s|%s" "$PWD" "$WHO"', dirB);
+      const rB2 = await client.runBash('printf "%s|%s" "$PWD" "$WHO"', { stateDir: dirB });
       expectOk(rB2);
       expect(rB2.stdout).toBe("/|b");
     } finally {
@@ -143,18 +142,18 @@ describe("WorkerClient", () => {
     try {
       // cliBin wins while the skill is loaded: it is prepended first, so it
       // sits at the front of the (layered) PATH.
-      const r1 = await client.runBash("command -v yog", stateDir, undefined, [skills], cliBin);
+      const r1 = await client.runBash("command -v yog", { stateDir, extraPath: [skills], cliBin });
       expectOk(r1);
       expect(r1.stdout).toContain("yog");
       // This is the regression guard: the shim must beat the skill shadow.
       expect(r1.stdout.trim()).toBe(join(cliBin, "yog"));
       // After the unload (no extraPath), only the shim remains on the
       // injected layers — the shadow is gone with the skill.
-      const r2 = await client.runBash("command -v yog", stateDir, undefined, undefined, cliBin);
+      const r2 = await client.runBash("command -v yog", { stateDir, cliBin });
       expectOk(r2);
       expect(r2.stdout).toBe(`${join(cliBin, "yog")}\n`);
       // cliBin alone must not disturb the baseline: a coreutil still resolves.
-      const r3 = await client.runBash("command -v ls", stateDir, undefined, undefined, cliBin);
+      const r3 = await client.runBash("command -v ls", { stateDir, cliBin });
       expectOk(r3);
       expect(r3.stdout).toContain("/ls\n");
     } finally {
@@ -204,10 +203,13 @@ describe("WorkerClient", () => {
     const stateDir = mkdtempSync(join(tmpdir(), "yog-worker-restore-"));
     const client = await startWorker();
     try {
-      const r = await client.runBash('printf "%s|%s|" "$PWD" "$FOO"; myfn', stateDir, {
-        cwd: "/tmp",
-        env: "export FOO=bar\n",
-        functions: "myfn() { echo fn-ok; }\n",
+      const r = await client.runBash('printf "%s|%s|" "$PWD" "$FOO"; myfn', {
+        stateDir,
+        restore: {
+          cwd: "/tmp",
+          env: "export FOO=bar\n",
+          functions: "myfn() { echo fn-ok; }\n",
+        },
       });
       expectOk(r);
       expect(r.stdout).toBe("/tmp|bar|fn-ok\n");
@@ -217,6 +219,46 @@ describe("WorkerClient", () => {
   });
 });
 
+describe("WorkerClient pid ops", () => {
+  it("bash.pid returns null ids when the worker is idle", async () => {
+    const client = await startWorker();
+    await expect(client.bashPid()).resolves.toEqual({ pid: null, pgid: null });
+  });
+
+  it("bash.pid reports the running child without queueing, and BashRunOk carries settle-time pid/pgid", async () => {
+    const client = await startWorker();
+    // A long child: the pid request must answer while the script runs.
+    // Barrier on the NON-destructive pid probe: a non-null pid is proof
+    // the bash child is up (the same pattern the workpool abort test
+    // uses). The probe loop is NOT the test's time budget — vi.waitFor
+    // owns the deadline, so a loaded runner can never exhaust both.
+    const pending = client.runBash("sleep 10");
+    const ids = await vi.waitFor(
+      async () => {
+        const probe = await client.bashPid();
+        expect(probe.pid).not.toBeNull();
+        expect(probe.pgid).not.toBeNull();
+        return probe;
+      },
+      { timeout: 20_000, interval: 100 },
+    );
+    // pgid === pid: the wrapper child is its own process group leader,
+    // so `kill -- -<pid>` addresses the whole tree.
+    expect(ids.pid).toBeGreaterThan(0);
+    expect(ids.pgid).toBe(ids.pid);
+    // The settle response carries the same ids for forensics.
+    let r: WorkerResponse | undefined;
+    const r0 = pending.then((v) => (r = v));
+    await expect(client.bashPid())
+      .resolves.toEqual({ pid: null, pgid: null })
+      .catch(() => {});
+    await expect(client.abortBash()).resolves.toBe(true);
+    await r0;
+    expectOk(r!);
+    expect(r!.pid).toBe(ids.pid);
+    expect(r!.pgid).toBe(ids.pgid);
+  }, 30_000);
+});
 describe("WorkerClient abort", () => {
   it("abortBash returns false when the worker is idle", async () => {
     const client = await startWorker();
@@ -227,7 +269,7 @@ describe("WorkerClient abort", () => {
     const stateDir = mkdtempSync(join(tmpdir(), "yog-worker-abort-"));
     const client = await startWorker();
     try {
-      const pending = client.runBash("cd /tmp && export ABORTED_VAR=yes && sleep 30", stateDir);
+      const pending = client.runBash("cd /tmp && export ABORTED_VAR=yes && sleep 30", { stateDir });
       // The child exists as soon as the wrapper is up; under parallel test
       // load that can take longer than a fixed sleep, so poll for it.
       const t0 = Date.now();
@@ -247,7 +289,7 @@ describe("WorkerClient abort", () => {
       expect(Date.now() - t0).toBeLessThan(5000);
 
       // The wrapper's EXIT trap captured cwd/env before the child died.
-      const next = await client.runBash('printf "%s|%s" "$PWD" "$ABORTED_VAR"', stateDir);
+      const next = await client.runBash('printf "%s|%s" "$PWD" "$ABORTED_VAR"', { stateDir });
       expectOk(next);
       expect(next.stdout).toBe("/tmp|yes");
     } finally {
