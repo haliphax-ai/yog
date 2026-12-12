@@ -37,8 +37,7 @@ type WakeParse = { wakeMs?: number; error?: string };
 function parseWakeArg(raw: string): WakeParse {
   const parsed = parseDurationMs(raw);
   if (parsed === undefined || parsed <= 0) {
-    return { error: `error: invalid --wake duration "${raw}"
-` };
+    return { error: `error: invalid --wake duration "${raw}"\n` };
   }
   return { wakeMs: parsed };
 }
@@ -54,18 +53,15 @@ function parseArgs(args: readonly string[]): WakeParse {
     const isSplit = arg === "--wake";
     const isInline = arg.startsWith("--wake=");
     if (!isSplit && !isInline) {
-      return { error: `error: unknown option "${arg}" (expected --wake <duration>)
-` };
+      return { error: `error: unknown option "${arg}" (expected --wake <duration>)\n` };
     }
     const raw = isSplit ? args[++i] : arg.slice("--wake=".length);
     if (raw === undefined) {
-      return { error: "error: --wake requires a duration (e.g. 2m)
-" };
+      return { error: "error: --wake requires a duration (e.g. 2m)\n" };
     }
     const parsed = parseDurationMs(raw);
     if (parsed === undefined || parsed <= 0) {
-      return { error: `error: invalid --wake duration "${raw}"
-` };
+      return { error: `error: invalid --wake duration "${raw}"\n` };
     }
     result = { wakeMs: parsed };
   }
@@ -93,8 +89,7 @@ export function bgCliCommand(manager: Pick<JobManager, "detachNow">): CliCommand
         ...(parsed.wakeMs !== undefined ? { wakeMs: parsed.wakeMs } : {}),
       });
       if (verdict.kind === "detach") return `${verdict.jobId}\n`;
-      return `error: ${verdict.reason}
-`;
+      return `error: ${verdict.reason}\n`;
     },
   };
 }
