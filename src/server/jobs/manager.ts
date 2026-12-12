@@ -143,6 +143,7 @@ export class JobManager {
     this.#capTimers.clear();
     for (const entry of this.#inFlight.values()) {
       if (entry.timer !== undefined) this.#sched.cancel(entry.timer);
+      entry.call.onManualResolve = undefined;
     }
     this.#inFlight.clear();
   }
@@ -257,8 +258,10 @@ export class JobManager {
     };
     entry.timer = this.#sched.after(this.#opts.detachMs, () => {
       // The threshold fires now (the registry's own timer); after the
-      // verdict the entry is no longer a manual-detach candidate.
+      // verdict the entry is no longer a manual-detach candidate, and the
+      // resolver handle must not outlive it.
       if (this.#inFlight.get(sessionId) === entry) this.#inFlight.delete(sessionId);
+      entry.call.onManualResolve = undefined;
     });
     // Settled without detaching (a fast call that beat the threshold never
     // consults the policy, but its entry must not linger either).
@@ -267,6 +270,7 @@ export class JobManager {
       .then(() => {
         if (this.#inFlight.get(sessionId) === entry) {
           if (entry.timer !== undefined) this.#sched.cancel(entry.timer);
+          entry.call.onManualResolve = undefined;
           this.#inFlight.delete(sessionId);
         }
       });
@@ -675,6 +679,13 @@ export class JobManager {
     if (verdict.kind === "detach") {
       if (manual.timer !== undefined) this.#sched.cancel(manual.timer);
       manual.jobId = verdict.jobId;
+      // Fire the resolver the registry stashed (yog#102): the manual
+      // `yog bg` detaches NOW, resolving the engine's await immediately.
+      manual.call.onManualResolve?.(verdict);
+    } else {
+      // Refusal: drop the resolver handle so a stale callback cannot
+      // pre-empt a later, unrelated threshold race.
+      manual.call.onManualResolve = undefined;
     }
     if (verdict.kind === "detach" && wakeMs !== undefined) {
       // Seed the ladder at the snapped rung: cancel the rung-0 timer the
