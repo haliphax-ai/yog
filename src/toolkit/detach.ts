@@ -33,6 +33,7 @@ export interface DetachCall {
    * policy caller retains this promise: it is the job's eventual result.
    */
   readonly result: Promise<ToolResult>;
+  readonly result: Promise<ToolResult>;
   /**
    * Manual-detach resolver (yog#102): the registry stashes the threshold
    * promise's resolve here so the manager can fire a manual `yog bg`
