@@ -153,7 +153,7 @@ export const YogConfigSchema = z
       .refine((ladder) => ladder.every((ms, i) => i === 0 || ms > ladder[i - 1]!), {
         message: "bgWakeLadderMs must be strictly ascending",
       })
-      .default([10_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000]),
+      .default([30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000]),
     /**
      * Per-job lifetime cap (ms): a job still running at its cap is
      * terminated ("max runtime") and the termination is delivered via a
